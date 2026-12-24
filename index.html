@@ -2854,11 +2854,24 @@ function recurTotalsHtml(){
     <div style="display:flex;justify-content:space-between;"><span>Total monthly income</span><b class="mono">${fmt(sum.income)}</b></div></div>`;
 }
 let upOpen=false;
+/* card bill and EMI items follow the current figures */
+function upAmount(x){
+  if(!x.src) return Number(x.amount)||0;
+  const [k,id]=x.src.split(':');
+  if(k==='cc'){ const a=ccCards().find(c=>c.id===id); return a?ccStatement(a).remaining:0; }
+  const p=(DB.ccEmis||[]).find(e=>e.id===id); return p&&p.status==='active'?Number(p.monthly)||0:0;
+}
+function recurMonthlyExpense(){
+  return DB.recurring.filter(r=>r.type==='expense'&&!recurEnded(r)).reduce((t,r)=>t+(Number(r.amount)||0)*{day:365/12,week:52/12,month:1,year:1/12}[recurUnit(r)]/Math.max(1,parseInt(r.every)||1),0);
+}
 function upcomingExpHtml(){
   const list=DB.settings.upcomingExp||[];
-  const total=list.reduce((t,x)=>t+(Number(x.amount)||0),0);
-  const rows=list.map(x=>`<div class="tx" style="cursor:pointer;" onclick="openUpcomingSheet('${x.id}')"><div class="ic">🗓️</div><div class="mid"><div class="t1">${escapeHtml(x.category)}</div><div class="t2">${escapeHtml(x.note||'')}</div></div><div class="amt expense mono">${fmt(x.amount)}</div></div>`).join('');
-  return `<div class="section-title" style="cursor:pointer;" onclick="upOpen=!upOpen; render();"><span>${upOpen?'▾':'▸'} 📁 Upcoming Expense</span><b class="mono">${fmt(total)}</b></div>
+  const total=list.reduce((t,x)=>t+upAmount(x),0), rec=recurMonthlyExpense();
+  const rows=list.map(x=>`<div class="tx" style="cursor:pointer;" onclick="openUpcomingSheet('${x.id}')"><div class="ic">🗓️</div><div class="mid"><div class="t1">${escapeHtml(x.category)}</div><div class="t2">${escapeHtml(x.note||'')}</div></div><div class="amt expense mono">${fmt(upAmount(x))}</div></div>`).join('');
+  return `<div class="card"><div style="display:flex;justify-content:space-between;"><span>Upcoming expense</span><b class="mono">${fmt(total)}</b></div>
+    <div style="display:flex;justify-content:space-between;"><span>Recurring expense (monthly)</span><b class="mono">${fmt(rec)}</b></div>
+    <div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);margin-top:6px;padding-top:6px;"><b>Combined total</b><b class="mono">${fmt(total+rec)}</b></div></div>
+    <div class="section-title" style="cursor:pointer;" onclick="upOpen=!upOpen; render();"><span>${upOpen?'▾':'▸'} 📁 Upcoming Expense</span><b class="mono">${fmt(total)}</b></div>
     ${upOpen?`<div class="card">${rows||'<div class="empty">Nothing added yet.</div>'}
     <div style="display:flex;justify-content:space-between;padding:8px 0;"><b>Total</b><b class="mono">${fmt(total)}</b></div>
     <button class="btn" onclick="openUpcomingSheet()">+ Add Expense</button></div>`:''}`;
@@ -2866,16 +2879,22 @@ function upcomingExpHtml(){
 function openUpcomingSheet(id){
   const list=DB.settings.upcomingExp||[], old=list.find(x=>x.id===id);
   openSheet(`<h3>${old?'Edit':'Add'} Upcoming Expense</h3>
-    <div class="field"><label>Category</label><select id="upCat">${catOptions(getCatsRanked('expense'), old&&old.category)}</select></div>
-    <div class="field"><label>Amount (৳)</label><input id="upAmt" type="number" inputmode="decimal" min="0" value="${old?old.amount:''}"></div>
+    <div class="field"><label>Category</label><select id="upCat"><optgroup label="Category">${catOptions(getCatsRanked('expense'), old&&!old.src?old.category:undefined)}</optgroup>
+      <optgroup label="Credit card bill">${ccCards().map(a=>`<option value="cc:${a.id}" ${old&&old.src==='cc:'+a.id?'selected':''}>${escapeHtml(ccName(a))} bill</option>`).join('')}</optgroup>
+      <optgroup label="EMI">${(DB.ccEmis||[]).filter(p=>p.status==='active').map(p=>`<option value="emi:${p.id}" ${old&&old.src==='emi:'+p.id?'selected':''}>${escapeHtml(p.name)} EMI</option>`).join('')}</optgroup></select></div>
+    <div class="field"><label>Amount (৳)</label><input id="upAmt" type="number" inputmode="decimal" min="0" value="${old?upAmount(old):''}"></div>
     <div class="field"><label>Note (optional)</label><input id="upNote" value="${escapeHtml(old&&old.note||'')}"></div>
     <button class="btn" id="upSave">Save</button>${old?'<button class="btn secondary" id="upDel" style="margin-top:8px;color:var(--rust);">Delete</button>':''}`);
   const g=i=>document.getElementById(i);
   const done=next=>{ DB.settings.upcomingExp=next; persist(); closeSheet(); render(); };
+  const linked=()=>/^(cc|emi):/.test(g('upCat').value);
+  const sync=()=>{ const on=linked(); g('upAmt').readOnly=on; if(on) g('upAmt').value=upAmount({src:g('upCat').value}); };
+  g('upCat').onchange=()=>{ if(!linked()) g('upAmt').value=''; sync(); };
+  sync();
   g('upSave').onclick=()=>{
     const amount=parseFloat(g('upAmt').value);
-    if(!(amount>0)){ toast('Enter an amount'); return; }
-    const item={id:old?old.id:uid(), category:g('upCat').value, amount, note:g('upNote').value.trim()};
+    if(!linked() && !(amount>0)){ toast('Enter an amount'); return; }
+    const sel=g('upCat'), item={id:old?old.id:uid(), category:linked()?sel.options[sel.selectedIndex].text:sel.value, src:linked()?sel.value:undefined, amount:amount||0, note:g('upNote').value.trim()};
     done(old?list.map(x=>x.id===old.id?item:x):[...list,item]);
   };
   if(old) g('upDel').onclick=()=>{ if(confirm('Delete this item?')) done(list.filter(x=>x.id!==old.id)); };
@@ -6632,7 +6651,59 @@ function viewAccounts(){
       <div class="acc-foot"><span>Total (in balance)</span><b class="mono">${mAmt(sumIn)}</b></div>
     </div>`;
 }
+// More tab folders: user order + show/hide (DB.settings.moreOrder / moreHidden)
+function moreGroups(){
+  const t=document.createElement('template'); t.innerHTML=viewMoreBase();
+  const groups=[]; let g=null;
+  [...t.content.children].forEach(el=>{
+    if(el.matches('.sec-acc-hd')){
+      const label=el.querySelector('span').childNodes[0].textContent.trim();
+      groups.push(g={key:label,label,els:[el]});
+    } else if(g) g.els.push(el);
+  });
+  const order=DB.settings.moreOrder||[], rank=x=>{ const n=order.indexOf(x.key); return n<0?999:n; };
+  return groups.sort((a,b)=>rank(a)-rank(b));
+}
 function viewMore(){
+  const hid=DB.settings.moreHidden||[];
+  return `<div style="display:flex;justify-content:flex-end;margin:0 0 8px;"><button class="btn secondary" style="margin:0;width:auto;padding:8px 14px;" onclick="openMoreReorderSheet()">⇅ Rearrange folders</button></div>`
+    + moreGroups().filter(g=>!hid.includes(g.key)).map(g=>g.els.map(e=>e.outerHTML).join('')).join('');
+}
+function openMoreReorderSheet(){
+  const hid=DB.settings.moreHidden||[];
+  openSheet(`<h3>Customise More folders</h3>
+    <div class="home-small" style="margin-bottom:12px;">Tap 👁 to show or hide a folder. Drag ≡ to move it.</div>
+    <div id="moreRo" style="max-height:56vh;overflow:auto;">${moreGroups().map(g=>{ const off=hid.includes(g.key); return `<div data-k="${escapeHtml(g.key)}" class="${off?'off':''}" style="display:flex;align-items:center;gap:12px;padding:8px 14px;margin-bottom:8px;background:var(--surface);border:1px solid var(--line);border-radius:14px;user-select:none;-webkit-user-select:none;">
+      <button data-eye aria-label="Show or hide" style="background:none;border:none;font-size:1.2rem;padding:4px;">${off?'🚫':'👁'}</button>
+      <b style="flex:1;min-width:0;overflow-wrap:anywhere;${off?'opacity:.5;text-decoration:line-through;':''}">${escapeHtml(g.label)}</b>
+      <span data-grip style="touch-action:none;cursor:grab;padding:8px 10px;font-size:1.4rem;color:var(--ledger);">≡</span></div>`; }).join('')}</div>
+    <button class="btn" style="margin-top:8px;" onclick="closeSheet()">Done</button>
+    <button class="btn secondary" style="margin-top:8px;" onclick="DB.settings.moreOrder=[];DB.settings.moreHidden=[];persist();closeSheet();render();">Reset to default</button>`);
+  const box=document.getElementById('moreRo');
+  const save=()=>{
+    DB.settings.moreOrder=[...box.children].map(r=>r.dataset.k);
+    DB.settings.moreHidden=[...box.querySelectorAll('.off')].map(r=>r.dataset.k);
+    persist(); render();
+  };
+  box.querySelectorAll('[data-eye]').forEach(btn=>btn.onclick=()=>{
+    const row=btn.parentElement;
+    if(!row.classList.contains('off') && box.querySelectorAll(':scope > :not(.off)').length<=1){ toast('Keep at least one folder visible'); return; }
+    const off=row.classList.toggle('off'), name=row.querySelector('b');
+    btn.textContent=off?'🚫':'👁'; name.style.opacity=off?'.5':''; name.style.textDecoration=off?'line-through':'';
+    save();
+  });
+  box.querySelectorAll('[data-grip]').forEach(g=>g.onpointerdown=e=>{
+    e.preventDefault(); const row=g.parentElement; row.style.boxShadow='0 8px 22px rgba(0,0,0,.28)';
+    const move=ev=>{
+      const b=box.getBoundingClientRect(); if(ev.clientY<b.top+30) box.scrollTop-=10; else if(ev.clientY>b.bottom-30) box.scrollTop+=10;
+      const next=[...box.children].find(r=>r!==row && ev.clientY<r.getBoundingClientRect().top+r.offsetHeight/2) || null;
+      if(row.nextElementSibling!==next) box.insertBefore(row,next);
+    };
+    const end=()=>{ window.removeEventListener('pointermove',move); window.removeEventListener('pointerup',end); window.removeEventListener('pointercancel',end); row.style.boxShadow=''; save(); };
+    window.addEventListener('pointermove',move); window.addEventListener('pointerup',end); window.addEventListener('pointercancel',end);
+  });
+}
+function viewMoreBase(){
   return `
     <button class="sec-acc-hd" onclick="currentView='accounts';render();"><span>Accounts</span><span class="chev">›</span></button>
     <button class="sec-acc-hd" onclick="currentView='myacc';render();"><span>My Accounts${localStorage.getItem('mhs_walletsAt')?`<small style="display:block;font-size:.68rem;font-weight:400;text-transform:none;letter-spacing:0;color:var(--ink-soft);">Last update: ${fmtDMYTime(localStorage.getItem('mhs_walletsAt'))}</small>`:''}</span><span class="chev">›</span></button>
@@ -9948,7 +10019,7 @@ async function bioEnable(){
     const data=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(vPass)));
     localStorage.setItem('mhs_vbio',JSON.stringify({id:vB(id),salt:vB(salt),iv:vB(iv),data:vB(data)}));
     toast('Fingerprint turned on');
-  }catch(e){ toast('Could not turn on fingerprint on this phone/browser'); }
+  }catch(e){ alert('Could not turn on fingerprint\n\nReason: '+(e.message==='noprf'?'This passkey provider does not support PRF. Save the passkey in Google Password Manager.':e.name+': '+e.message)+'\n\nAddress: '+location.origin); }
   vBusy=false; vLast=Date.now();
 }
 async function bioUnlock(){
