@@ -2796,51 +2796,58 @@ function openEditTransactionSheet(id){
 
 /* ===================== BUDGET ===================== */
 function periodSpentAllExpenses(m){ return DB.transactions.filter(t=>t.type==='expense' && (t.date||'').slice(0,7)===m && notFuture(t)).reduce((a,t)=>a+Number(t.amount),0); }
+/* card calendar + budget styling */
+document.head.insertAdjacentHTML('beforeend',`<style>
+.cx-hero{background:linear-gradient(135deg,#123c4a,#1f7a8c);color:#fff;border-radius:22px;padding:14px 16px 18px;margin-bottom:10px;text-align:center}
+.cx-hero small{opacity:.8}.cx-big{font-size:2rem;font-weight:800;line-height:1.3}
+.cx-nav{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.cx-nav button{width:38px;height:38px;border-radius:50%;border:0;background:rgba(255,255,255,.16);color:#fff;font-size:1.3rem}
+.cx-tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px}
+.cx-tile{background:var(--surface);border:1px solid var(--line);border-top:3px solid var(--c);border-radius:14px;padding:9px;min-width:0}
+.cx-tile small,.cx-mid small,.cx-date small,.bx-mid small{display:block;font-size:.72rem;color:var(--ink-soft)}
+.cx-tile b{font-size:.86rem;overflow-wrap:anywhere}
+.cx-grid{display:grid;grid-template-columns:repeat(7,1fr);text-align:center;gap:4px}
+.cx-grid>b{font-size:.7rem;color:var(--ink-soft)}
+.cx-grid .d{padding:7px 0 3px;border-radius:12px;border:2px solid transparent}
+.cx-grid .has{background:rgba(31,122,140,.11);font-weight:700}.cx-grid .now{border-color:#1f7a8c}.cx-grid .sel{background:#1f7a8c;color:#fff}
+.cx-grid p{height:6px;margin:2px 0 0;line-height:6px}.cx-grid i,.cx-lg i{display:inline-block;width:6px;height:6px;border-radius:50%;margin:0 1px}
+.cx-lg{display:flex;justify-content:center;gap:12px;font-size:.74rem;margin:8px 0 12px}
+.cx-ev{display:flex;align-items:center;gap:12px;background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--c);border-radius:14px;padding:10px 12px;margin-bottom:8px}
+.cx-date{text-align:center;min-width:34px;color:var(--c)}.cx-date b{font-size:1.25rem}
+.cx-mid,.bx-mid{flex:1;min-width:0;overflow-wrap:anywhere}.cx-amt{font-weight:700;color:var(--c)}
+.bx-item{display:flex;align-items:center;gap:12px;background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:12px;margin-bottom:10px}
+.bx-ring{width:58px;height:58px;flex:none;border-radius:50%;display:grid;place-items:center}
+.bx-ring span{width:44px;height:44px;border-radius:50%;background:var(--surface);display:grid;place-items:center;font-size:.76rem;font-weight:800;color:var(--c)}
+.bx-mid em{display:inline-block;font-style:normal;font-size:.74rem;font-weight:700;color:var(--c);margin-top:2px}
+.bx-act{display:flex;flex-direction:column;gap:4px}.bx-act button{border:0;background:none;padding:4px 6px}
+.bx .card{border-radius:18px}
+.bx,.bx *{font-size:.76rem!important}
+</style>`);
+function budCard(icon,name,spent,limit,edit,del){
+  const pc=limit>0?Math.round(spent/limit*100):0, c=pc>100?'#d64545':pc>=80?'#e08a1e':'#1f9d6b';
+  return `<div class="bx-item" style="--c:${c}">
+    <div class="bx-ring" style="background:conic-gradient(var(--c) ${Math.min(100,pc)*3.6}deg,var(--line) 0)"><span>${pc}%</span></div>
+    <div class="bx-mid"><b>${icon} ${escapeHtml(name)}</b><small class="mono">${fmt(spent)} of ${fmt(limit)}</small>
+      <em>${spent>limit?'Over by '+fmt(spent-limit):fmt(limit-spent)+' left'}</em></div>
+    <div class="bx-act"><button ${edit} aria-label="Edit">✏️</button><button ${del} aria-label="Delete">🗑️</button></div></div>`;
+}
 function viewBudget(){
-  const m = monthStr();
-  const budgets = DB.budgets.filter(b=>b.month===m);
-  const overall = Number((DB.settings.monthBudgets||{})[m])||0;
-  const overallSpent = periodSpentAllExpenses(m);
-  const catTotal = budgets.reduce((t,b)=>t+Number(b.amount||0),0);
-  return `
-    <div class="section-title">Overall Monthly Budget — ${monthLabel(m)}</div>
-    <div class="card">
-      ${overall>0 ? `<div class="budget-row" style="margin-bottom:0;">
-          <div class="hd"><span class="cat">🎯 Total limit</span><span class="mono">${fmt(overallSpent)} / ${fmt(overall)}</span></div>
-          <div class="bar"><div class="${overallSpent>overall?'over':''}" style="width:${Math.min(100,Math.round(overallSpent/overall*100))}%"></div></div>
-          <div class="sub">${overallSpent>overall?'Over by '+fmt(overallSpent-overall):fmt(overall-overallSpent)+' remaining'}</div>
-          <div class="bud-act"><button data-bud-overall-edit="${m}">✏️ Edit</button><button class="del" data-bud-overall-del="${m}">🗑️ Delete</button></div>
-        </div>` : `<div class="empty" style="padding:8px 0;">No overall budget for this month${catTotal>0?` — using the total of your category budgets (${fmt(catTotal)})`:''}.<br><a href="#" data-bud-overall-edit="${m}" style="color:var(--ledger);font-weight:600;">+ Set overall budget</a></div>`}
-    </div>
-    <div class="section-title">Category Budgets — ${monthLabel(m)} <a href="#" id="addBudgetLink">+ Add</a></div>
-    <div class="card">
-      ${budgets.length? budgets.map(b=>{
-        const spent = spentFor(b.category,m);
-        const pct = Math.min(100, Math.round((spent/b.amount)*100));
-        const over = spent > b.amount;
-        return `<div class="budget-row">
-          <div class="hd"><span class="cat">${catIcon(b.category)} ${escapeHtml(b.category)}</span><span class="mono">${fmt(spent)} / ${fmt(b.amount)}</span></div>
-          <div class="bar"><div class="${over?'over':''}" style="width:${pct}%"></div></div>
-          <div class="sub">${over? 'Over by '+fmt(spent-b.amount) : fmt(b.amount-spent)+' remaining'}</div>
-          <div class="bud-act"><button data-bud-edit="${b.id}">✏️ Edit</button><button class="del" data-bud-del="${b.id}">🗑️ Delete</button></div>
-        </div>`;
-      }).join("") : `<div class="empty"><div class="big">🎯</div>No budgets set for this month yet.</div>`}
-    </div>
+  const m=monthStr(), budgets=DB.budgets.filter(b=>b.month===m), overall=Number((DB.settings.monthBudgets||{})[m])||0;
+  const catTotal=budgets.reduce((t,b)=>t+Number(b.amount||0),0);
+  return `<div class="bx">
+    <div class="section-title">Overall budget, ${monthLabel(m)}</div>
+    ${overall>0?budCard('🎯','Total limit',periodSpentAllExpenses(m),overall,`data-bud-overall-edit="${m}"`,`data-bud-overall-del="${m}"`)
+      :`<div class="card"><div class="empty" style="padding:8px 0;">No overall budget for this month${catTotal>0?`. Using the total of your category budgets (${fmt(catTotal)})`:''}.<br><a href="#" data-bud-overall-edit="${m}" style="color:var(--ledger);font-weight:600;">+ Set overall budget</a></div></div>`}
+    <div class="section-title">Category budgets <a href="#" id="addBudgetLink">+ Add</a></div>
+    ${budgets.map(b=>budCard(catIcon(b.category),b.category,spentFor(b.category,m),Number(b.amount),`data-bud-edit="${b.id}"`,`data-bud-del="${b.id}"`)).join('')||'<div class="card"><div class="empty"><div class="big">🎯</div>No budgets set for this month yet.</div></div>'}
     ${upcomingExpHtml()}
-    <div class="section-title">Recurring Transactions <a href="#" id="addRecurringLink">+ Add</a></div>
+    <div class="section-title">Recurring transactions <a href="#" id="addRecurringLink">+ Add</a></div>
     ${recurTotalsHtml()}
-    <div class="card">
-      ${DB.recurring.length? DB.recurring.map(r=>{
-        const acc = DB.accounts.find(a=>a.id===r.accountId);
-        return `<div class="tx" data-recid="${r.id}">
-          <div class="ic">🔁</div>
-          <div class="mid"><div class="t1">${r.category||'Transfer'}${r.subcategory?' › '+escapeHtml(r.subcategory):''}</div><div class="t2">${recurText(r)} · ${recurEnded(r)?'ended '+fmtDMY(r.endDate):'next '+fmtDMY(r.nextDate)}${r.time? ' at '+r.time:''}${(!recurEnded(r)&&r.endDate)?' · until '+fmtDMY(r.endDate):''}${r.remind>=0&&r.remind!==null&&r.remind!==undefined?' · 🔔'+(r.remind===0?' on day':' '+r.remind+'d before'):''}${acc? " · "+acc.name:""}</div></div>
-          <div class="amt ${r.type} mono">${fmt(r.amount)}</div>
-          <div style="margin-left:8px;color:var(--ink-soft);font-size:.9rem;" title="Edit">✎</div>
-        </div>`;
-      }).join("") : `<div class="empty"><div class="big">🔁</div>No recurring items — rent, salary, subscriptions.</div>`}
-    </div>
-  `;
+    <div class="card">${DB.recurring.map(r=>{ const acc=DB.accounts.find(a=>a.id===r.accountId); return `<div class="tx" data-recid="${r.id}">
+      <div class="ic">🔁</div>
+      <div class="mid"><div class="t1">${escapeHtml(r.category||'Transfer')}${r.subcategory?' › '+escapeHtml(r.subcategory):''}</div><div class="t2">${recurText(r)} · ${recurEnded(r)?'ended '+fmtDMY(r.endDate):'next '+fmtDMY(r.nextDate)}${r.time?' at '+r.time:''}${(!recurEnded(r)&&r.endDate)?' · until '+fmtDMY(r.endDate):''}${r.remind>=0&&r.remind!==null&&r.remind!==undefined?' · 🔔'+(r.remind===0?' on day':' '+r.remind+'d before'):''}${acc? " · "+acc.name:""}</div></div>
+      <div class="amt ${r.type} mono">${fmt(r.amount)}</div><div style="margin-left:8px;color:var(--ink-soft);" title="Edit">✎</div></div>`; }).join('')||'<div class="empty"><div class="big">🔁</div>No recurring items: rent, salary, subscriptions.</div>'}</div>
+  </div>`;
 }
 function recurTotalsHtml(){
   const sum={expense:0,income:0};
@@ -3700,11 +3707,6 @@ function invCalEvents(y,m){
         while(d&&d<=b&&d<=g.mat&&n++<80){ add(d,'gsec',g.n+' ('+g.rate+'%)',amt,'','G-Sec'); d=addMonths(d,6); } });
     } }catch(e){}
   invProfits().forEach(x=>{ if(x.date) add(String(x.date).slice(0,10),'got',invProfitName(x),Number(x.amount)||0,x.investmentId||'',x.category); });
-  ccCards().filter(c=>(ccm(c).status||'Active')==='Active').forEach(c=>{
-    const dd=Math.min(31,Math.max(1,parseInt(ccm(c).dueDay)||15)), d=ccDay(y,m,dd);
-    let amt=null; try{ const st=ccStatement(c); if(st.due===d && st.remaining>0) amt=st.remaining; }catch(e){}
-    add(d,'cc',c.name||'Credit card',amt,'','Credit card');
-  });
   return ev;
 }
 // Total money coming in during a month: maturities, profit, dividends, G-Sec coupons (credit-card payments are outflows, so they are left out)
@@ -3757,7 +3759,7 @@ function invCalHtml(){
   return `<style>.cal-t3{display:flex;gap:12px;margin-top:3px}.cal-t3 span{display:flex;flex-direction:column;font-size:.8rem;font-weight:700;line-height:1.25}.cal-t3 i{font-style:normal;font-size:.6rem;font-weight:600;color:var(--ink-soft)}.cal-yb .cal-t3{justify-content:center}.m3 em,.m3 b{display:block;font-style:normal;font-size:.58rem;line-height:1.3}.m3 b{font-weight:800;color:var(--ink)}.cal-mg button.on small em,.cal-mg button.on small b{color:#fff!important}.cal-tot{font-size:.76rem;font-weight:700;color:#0E8A5F;margin-top:2px}.cal-mg button small{display:block;font-size:.6rem;font-weight:700;color:#0E8A5F;margin-top:3px}.cal-mg button.on small{color:#fff}.cal-yb{display:flex;flex-direction:column;align-items:center;line-height:1.2}.cal-yb small{font-size:.74rem;font-weight:700;color:#0E8A5F;margin-top:2px}.cal-hd{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}.cal-hd b{font-size:1rem}.cal-t{cursor:pointer}.cal-t small{opacity:.6;font-size:.7rem}.cal-yr{display:flex;align-items:center;justify-content:center;gap:18px;margin:6px 0 12px}.cal-yr b{font-size:1.05rem;min-width:56px;text-align:center}.cal-yr button{border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:10px;width:36px;height:34px;font-size:1rem}.cal-mg{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.cal-mg button{border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:14px;padding:14px 0;font-size:.9rem;font-weight:600;transition:transform .1s}.cal-mg button:active{transform:scale(.94)}.cal-mg button.now{border-color:#D6453D;color:#D6453D}.cal-mg button.on{background:var(--ledger);border-color:var(--ledger);color:#fff}.cal-hd span{display:flex;gap:6px}.cal-hd button{border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:10px;padding:6px 11px;font-size:.8rem}.cal-in-r{animation:calR .26s cubic-bezier(.2,.8,.2,1)}.cal-in-l{animation:calL .26s cubic-bezier(.2,.8,.2,1)}@keyframes calR{from{opacity:0;transform:translateX(28px)}}@keyframes calL{from{opacity:0;transform:translateX(-28px)}}.cal-g{touch-action:pan-y;display:grid;grid-template-columns:repeat(7,1fr);gap:3px}.cal-h{text-align:center;font-size:.65rem;color:var(--ink-soft);padding:4px 0}.cal-d{aspect-ratio:1/1.05;border-radius:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:.82rem;cursor:pointer;transition:background .15s,transform .1s}.cal-d:active{transform:scale(.92)}.cal-d.sel{background:color-mix(in srgb,var(--ledger) 16%,transparent)}.cal-d.today span{background:#D6453D;color:#fff;border-radius:50%;width:24px;height:24px;display:flex;align-items:center;justify-content:center;font-weight:700}.cal-d i{display:flex;gap:3px;height:6px}.cal-d i b{width:6px;height:6px;border-radius:50%}.cal-lg{display:flex;flex-wrap:wrap;gap:6px 12px;margin:10px 0 4px;font-size:.7rem;color:var(--ink-soft)}.cal-lg i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px}.cal-ttl{font-weight:700;margin:12px 0 4px;font-size:.85rem}.cal-ev{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line);cursor:pointer}.cal-ic{width:34px;height:34px;border-radius:11px;display:flex;align-items:center;justify-content:center}.cal-nm{flex:1;min-width:0}.cal-nm b{display:block;font-size:.85rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.cal-nm small{color:var(--ink-soft);font-size:.7rem}.cal-am{font-weight:700;font-size:.85rem}</style>
   <div class="cal-hd"><div><b class="cal-t" onclick="invCalOpen()">${new Date(y,m,1).toLocaleString('en',{month:'long'})} ${y} <small>${invCal.pk!=null?'▴':'▾'}</small></b>${t3(mp)}</div><span><button onclick="invCalNav(0)">Today</button><button onclick="invCalNav(-1)">‹</button><button onclick="invCalNav(1)">›</button></span></div>
   ${invCal.pk!=null?`<div class="cal-yr"><button onclick="invCalYr(-1)">‹</button><div class="cal-yb"><b>${invCal.pk}</b>${(()=>{ let c=0,p=0; for(let k=0;k<12;k++){ const q=invCalParts(invCalEvents(invCal.pk,k)); c+=q.cap; p+=q.prof; } return (c||p)?t3({cap:c,prof:p,net:c+p}):`<small style="color:var(--ink-soft)">No income this year</small>`; })()}</div><button onclick="invCalYr(1)">›</button></div><div class="cal-mg">${Array.from({length:12},(_,k)=>`<button class="${(invCal.pk===y&&k===m)?'on':''} ${(invCal.pk===now.getFullYear()&&k===now.getMonth())?'now':''}" onclick="invCalSet(${k})">${new Date(2000,k,1).toLocaleString('en',{month:'short'})}${(()=>{ const q=invCalParts(invCalEvents(invCal.pk,k)); return (q.cap||q.prof)?`<small class="m3"><em style="color:#2563EB">${num(q.cap)}</em><em style="color:#0E8A5F">${num(q.prof)}</em><b>${num(q.net)}</b></small>`:''; })()}</button>`).join('')}</div>`:`<div class="cal-g" id="invCalWrap">${cells}</div>
-  <div class="cal-lg">${Object.values(INV_CAL_T).map(t=>`<span><i style="background:${t[0]}"></i>${t[2]}</span>`).join('')}</div>
+  <div class="cal-lg">${Object.values(INV_CAL_T).filter(t=>t!==INV_CAL_T.cc).map(t=>`<span><i style="background:${t[0]}"></i>${t[2]}</span>`).join('')}</div>
   <div class="cal-ttl" style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">${title}${(()=>{ const dt=sel?invCalSum({[sel]:ev[sel]||[]}):mtot; return dt>0?`<small style="font-size:.74rem;font-weight:700;color:#0E8A5F;white-space:nowrap">${num(dt)}</small>`:''; })()}</div>${shown.length?shown.map(([d,e])=>row(d,e)).join(''):'<div class="empty" style="padding:10px 0">Nothing scheduled.</div>'}`}`;
 }
 /* ===== Monthly Investment: calendar of investment start dates (copy of the Financial Calendar, start dates only) ===== */
@@ -5204,19 +5206,21 @@ function ccCalData(month){
 function ccCalendar(){
   const today=todayStr(); ccCalM=ccCalM||today.slice(0,7);
   const [y,m]=ccCalM.split('-').map(Number), {ev,sum}=ccCalData(ccCalM), first=new Date(y,m-1,1).getDay(), dim=new Date(y,m,0).getDate();
-  let cells=['S','M','T','W','T','F','S'].map(x=>`<b style="font-size:.7rem;">${x}</b>`).join('')+'<span></span>'.repeat(first);
+  let cells=['S','M','T','W','T','F','S'].map(x=>`<b>${x}</b>`).join('')+'<span></span>'.repeat(first);
   for(let d=1;d<=dim;d++){
     const ds=ccCalM+'-'+String(d).padStart(2,'0'), dots=[...new Set((ev[ds]||[]).map(e=>e.c))];
-    cells+=`<div onclick="ccCalPick('${ds}')" style="padding:6px 0;border-radius:8px;cursor:pointer;border:1px solid ${ds===ccCalSel?'currentColor':ds===today?'#1f7a8c':'transparent'};">${d}<div style="height:6px;line-height:6px;">${dots.map(c=>`<i style="display:inline-block;width:5px;height:5px;border-radius:50%;background:${c};margin:0 1px;"></i>`).join('')}</div></div>`;
+    cells+=`<div class="d ${dots.length?'has':''} ${ds===today?'now':''} ${ds===ccCalSel?'sel':''}" onclick="ccCalPick('${ds}')">${d}<p>${dots.map(c=>`<i style="background:${c}"></i>`).join('')}</p></div>`;
   }
   const days=ccCalSel?[ccCalSel]:Object.keys(ev).sort();
-  const rows=days.flatMap(d=>(ev[d]||[]).map(e=>`<div class="tx"><div class="ic" style="color:${e.c};">●</div><div class="mid"><div class="t1">${escapeHtml(e.title)}</div><div class="t2">${fmtDMY(d)} · ${escapeHtml(e.sub||'')}</div></div><div class="amt mono">${e.amt==null?'—':ccH(e.amt)}</div></div>`)).join('');
-  const stat=(l,v)=>`<div style="display:flex;justify-content:space-between;padding:3px 0;"><span>${l}</span><b class="mono">${ccH(v)}</b></div>`;
-  return `<div id="ccCalBox" style="touch-action:pan-y;min-height:80vh;"><div class="card" style="display:flex;justify-content:space-between;align-items:center;"><button class="btn secondary" style="width:auto;margin:0;" onclick="ccCalShift(-1)">‹</button><b>${monthLabel(ccCalM)}</b><button class="btn secondary" style="width:auto;margin:0;" onclick="ccCalShift(1)">›</button></div>
-  <div class="card">${stat('Spent this month',sum.spent)}${stat('Payments made',sum.paid)}${stat('Bills due this month',sum.bill)}${stat('Due remaining',sum.due)}${stat('EMI this month',sum.emi)}</div>
-  <div class="card" style="display:grid;grid-template-columns:repeat(7,1fr);text-align:center;gap:2px;">${cells}</div>
-  <div class="home-small">🔴 Spend · 🟢 Payment · 🟠 Bill due · 🟣 EMI</div>
-  <div class="card">${rows||'<div class="empty">No entries</div>'}</div></div>`;
+  const rows=days.flatMap(d=>(ev[d]||[]).map(e=>`<div class="cx-ev" style="--c:${e.c}"><div class="cx-date"><b>${+d.slice(8)}</b><small>${new Date(d+'T00:00').toLocaleString('en',{weekday:'short'})}</small></div><div class="cx-mid"><b>${escapeHtml(e.title)}</b><small>${escapeHtml(e.sub||'')}</small></div><div class="mono cx-amt">${e.amt==null?'—':ccH(e.amt)}</div></div>`)).join('');
+  const tile=(l,v,c)=>`<div class="cx-tile" style="--c:${c}"><small>${l}</small><b class="mono">${ccH(v)}</b></div>`;
+  return `<div id="ccCalBox" style="touch-action:pan-y;min-height:80vh;">
+  <div class="cx-hero"><div class="cx-nav"><button onclick="ccCalShift(-1)" aria-label="Previous month">‹</button><b>${monthLabel(ccCalM)}</b><button onclick="ccCalShift(1)" aria-label="Next month">›</button></div>
+    <small>Due remaining</small><div class="mono cx-big">${ccH(sum.due)}</div><small>of ${ccH(sum.bill)} billed this month</small></div>
+  <div class="cx-tiles">${tile('Spent',sum.spent,'#c0392b')}${tile('Paid',sum.paid,'#2e7d32')}${tile('EMI',sum.emi,'#8e44ad')}</div>
+  <div class="card cx-grid">${cells}</div>
+  <div class="cx-lg">${[['#c0392b','Spend'],['#2e7d32','Payment'],['#e67e22','Bill due'],['#8e44ad','EMI']].map(x=>`<span><i style="background:${x[0]}"></i>${x[1]}</span>`).join('')}</div>
+  ${rows||'<div class="card"><div class="empty">No entries</div></div>'}</div>`;
 }
 function viewCards(){
   const tabs=`<div class="cc-tabs">${CC_TABS.map(([k,l])=>`<button class="cc-tab ${ccTab===k?'on':''}" data-cctab="${k}">${l}</button>`).join('')}</div>`;
