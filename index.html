@@ -1089,8 +1089,10 @@ const CAT_ICON = {
 };
 
 let _lastSaved = {}, _dirtyEdit = false; const _bootAt = Date.now();   // last string written per key: unchanged data is never rewritten to storage
-function load(k,def){ try{ const v = localStorage.getItem("mhs_"+k); if(v) _lastSaved[k]=v; return v? JSON.parse(v): def; }catch(e){ return def; } }
-function save(k,v){ const str = JSON.stringify(v); if(_lastSaved[k]===str) return; localStorage.setItem("mhs_"+k, str); if(k==='wallets' && !(_lastSaved[k]===undefined && str==='[]')) localStorage.setItem("mhs_walletsAt", new Date().toISOString()); _lastSaved[k]=str; _dirtyEdit=true; }
+const _corrupt = new Set(); let _saveFailed = false, _noSnapshot = false, _recoveryPending = true, _snapTimer = null;
+let _hadData = false; try{ _hadData = localStorage.getItem('mhs_transactions') !== null; }catch(e){}
+function load(k,def){ try{ const v = localStorage.getItem("mhs_"+k); if(!v) return def; const o = JSON.parse(v); _lastSaved[k]=v; return o; }catch(e){ _corrupt.add(k); return def; } }
+function save(k,v){ const str = JSON.stringify(v); if(_lastSaved[k]===str) return; localStorage.setItem("mhs_"+k, str); if(localStorage.getItem("mhs_"+k)!==str) throw new Error("write not verified"); if(k==='wallets' && !(_lastSaved[k]===undefined && str==='[]')) localStorage.setItem("mhs_walletsAt", new Date().toISOString()); _lastSaved[k]=str; _dirtyEdit=true; }
 
 let DB = {
   accounts: load("accounts", null) || [
@@ -1160,7 +1162,70 @@ function mhsTouch(){
 window.addEventListener('storage', e=>{ if(!e.key) return; if(MODULE_KEY_SET.has(e.key)) cloudMaybeAutoBackup(); if(/^mhs_|undo|redo|_tab$|theme/i.test(e.key)) return; mhsTouch(); });   // writes made by the embedded modules
 document.addEventListener('visibilitychange', paintLastEdit);
 paintLastEdit();
-function persist(){ DB_KEYS.forEach(k=>save(k,DB[k])); if(_dirtyEdit){ _dirtyEdit=false; mhsTouch(); } cloudMaybeAutoBackup(); if(window.__undo) window.__undo.schedule(); if(window.__bin) window.__bin.scan(); }
+function persist(){
+  const before = Object.assign({}, _lastSaved), wrote = [];
+  try{
+    DB_KEYS.forEach(k=>{ if(_corrupt.has(k)) return; if(_lastSaved[k]!==JSON.stringify(DB[k])) wrote.push(k); save(k,DB[k]); });
+  }catch(e){
+    // all or nothing: put back the keys already written, so ledger and balances never disagree on disk
+    wrote.forEach(k=>{ try{ if(before[k]===undefined) localStorage.removeItem('mhs_'+k); else localStorage.setItem('mhs_'+k, before[k]); }catch(_){} });
+    _lastSaved = before; _saveFailed = true; console.error('save failed', e);
+    storageWarning('NOT SAVED: storage is full or unavailable. Your latest changes exist only on this screen. Do not close the app. Download a backup, free some space, then tap Retry.', [['Download backup', downloadEmergencyBackup], ['Retry', ()=>{ if(persist()) toast('Saved'); }]]);
+    return false;
+  }
+  if(_saveFailed){ _saveFailed = false; document.getElementById('storageWarn')?.remove(); }
+  if(_dirtyEdit){ _dirtyEdit=false; mhsTouch(); } cloudMaybeAutoBackup(); if(window.__undo) window.__undo.schedule(); if(window.__bin) window.__bin.scan();
+  scheduleSnapshot();
+  return true;
+}
+/* ---- Critical storage warning + automatic recovery copy (IndexedDB, separate from localStorage) ---- */
+function storageWarning(text, actions){
+  if(!document.body) return;
+  let b = document.getElementById('storageWarn');
+  if(!b){ b = document.createElement('div'); b.id = 'storageWarn'; b.setAttribute('role','alert');
+    b.style.cssText = 'position:fixed;left:12px;right:12px;top:calc(12px + env(safe-area-inset-top,0px));z-index:10000;background:#8b1e1e;color:#fff;border-radius:12px;padding:14px;font-size:.85rem;';
+    document.body.appendChild(b); }
+  b.textContent = '⚠️ ' + text;
+  const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:8px;margin-top:10px;';
+  actions.forEach(([label,fn])=>{ const x = document.createElement('button'); x.className = 'btn secondary'; x.textContent = label; x.style.margin = '0'; x.onclick = fn; row.appendChild(x); });
+  b.appendChild(row);
+}
+function downloadEmergencyBackup(){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(withModules(DB))], {type:'application/json'}));
+  a.download = 'MHS-emergency-backup-'+todayStr()+'.json'; document.body.appendChild(a); a.click(); a.remove();
+}
+window.addEventListener('beforeunload', e=>{ if(_saveFailed){ e.preventDefault(); e.returnValue = ''; } });
+function snapStore(mode, fn){
+  return new Promise((res,rej)=>{
+    const rq = indexedDB.open('mhs-backup',1);
+    rq.onupgradeneeded = ()=> rq.result.createObjectStore('kv');
+    rq.onerror = ()=> rej(rq.error);
+    rq.onsuccess = ()=>{ const db = rq.result, tx = db.transaction('kv',mode), r = fn(tx.objectStore('kv'));
+      tx.oncomplete = ()=>{ db.close(); res(r.result); }; tx.onerror = tx.onabort = ()=>{ db.close(); rej(tx.error); }; };
+  });
+}
+function scheduleSnapshot(){
+  if(_noSnapshot || _recoveryPending) return;
+  clearTimeout(_snapTimer);
+  _snapTimer = setTimeout(()=>{
+    if(_noSnapshot) return;
+    const data = {}; Object.keys(localStorage).filter(k=>k.startsWith('mhs_')).forEach(k=>data[k]=localStorage.getItem(k));
+    snapStore('readwrite', st=>st.put({at:new Date().toISOString(), data}, 'latest')).catch(e=>console.warn('recovery copy failed', e));
+  }, 800);
+}
+async function checkRecovery(){
+  let snap = null; try{ snap = await snapStore('readonly', st=>st.get('latest')); }catch(e){}
+  const broken = _corrupt.size > 0, lost = !_hadData && !!snap;
+  const done = ()=>{ _recoveryPending = false; document.getElementById('storageWarn')?.remove(); };
+  if(!broken && !lost){ _recoveryPending = false; scheduleSnapshot(); return; }
+  if(!snap){ storageWarning('Some saved data is damaged and there is no recovery copy. It has not been overwritten. Restore your own backup file.', [['Close', ()=>document.getElementById('storageWarn')?.remove()]]); return; }
+  storageWarning(`Saved data is ${broken?'damaged':'missing'}. A recovery copy from ${new Date(snap.at).toLocaleString()} is available.`, [
+    ['Restore', ()=>{ try{ Object.entries(snap.data).forEach(([k,v])=>localStorage.setItem(k,v)); _noSnapshot = true; location.reload(); }catch(e){ storageWarning('Restore failed: storage is full or unavailable. The recovery copy is kept. Free some space and reopen the app.', [['Close', ()=>document.getElementById('storageWarn')?.remove()]]); } }],
+    ['Keep current', ()=>{ if(confirm('Continue with the current data? The recovery copy will be replaced.')){ _corrupt.clear(); done(); persist(); } }]
+  ]);
+}
+setTimeout(checkRecovery, 1200);
 /* ===== UNDO: after any entry is added, edited or deleted, an Undo button restores the previous data ===== */
 (function(){
   if(window.mkUndo) return;
@@ -1268,15 +1333,26 @@ function healthRestore(h){
 }
 function healthClear(){ try{ localStorage.removeItem(HEALTH_KEY); }catch(e){} }
 
-// Wipes every mhs_ localStorage key (all app data) after a two-step confirmation,
-// then reloads so the app re-initializes with fresh defaults. Only touches keys
-// this app owns (the "mhs_" prefix), so it can't clobber unrelated site storage.
-function doClearAllData(){
-  if(!confirm("This will permanently delete ALL data on this device — every transaction, account, budget, credit card, investment and MyHealth 360 record. This cannot be undone. Continue?")) return;
-  if(!confirm("Are you absolutely sure? Consider tapping ⬇ Backup (JSON) first so you have a copy. This is your last chance to cancel.")) return;
-  _lastSaved = {};
-  Object.keys(localStorage).filter(k=>k.startsWith("mhs_")).forEach(k=>localStorage.removeItem(k));
-  healthClear();
+// Erases every store this app and its modules own (not localStorage.clear(), which could hit other sites on a shared origin).
+// Keys kept out of backups (credentials, legacy and UI state) are listed here so they are erased too.
+const CLEAR_EXTRA_KEYS = ['pb_key','bdst','stockmaster_last_tab'];
+async function doClearAllData(){
+  if(!confirm("This will permanently delete ALL data on this device: ledger, accounts, investments, vault, MyHealth 360, StockMaster, BD Stock, Promo, Crypto, Exam and Prize Bond data, including saved API keys. This cannot be undone. Continue?")) return;
+  if(!confirm("Are you absolutely sure? Consider tapping ⬇ Backup (JSON) first. Note: the backup does not include the Prize Bond API key, and cloud copies are not deleted. This is your last chance to cancel.")) return;
+  _lastSaved = {}; _noSnapshot = true; clearTimeout(_snapTimer);
+  // close the module frames first, so none of them can write its data back
+  MODULE_STORES.forEach(M=>{ const f = M.frame && document.getElementById(M.frame); if(f) f.remove(); });
+  const wipe = ()=>{
+    [...MODULE_KEY_SET, ...CLEAR_EXTRA_KEYS].forEach(k=>localStorage.removeItem(k));
+    Object.keys(localStorage).filter(k=>k.startsWith("mhs_")).forEach(k=>localStorage.removeItem(k));
+    sessionStorage.removeItem('mhs_unlocked');
+  };
+  wipe();
+  await new Promise(done=>{   // saved reminder schedule
+    try{ const r = indexedDB.deleteDatabase('mhs-sw'); r.onsuccess = r.onerror = done; setTimeout(done,1500); }catch(e){ done(); }
+  });
+  try{ await snapStore('readwrite', st=>st.delete('latest')); }catch(e){ alert('The recovery copy could not be erased. Clear this site\'s data in your browser settings.'); }
+  wipe();
   location.reload();
 }
 function catIcon(name){ return DB.categoryIcons[name] || CAT_ICON[name] || "🔹"; }
@@ -1504,25 +1580,75 @@ function recurText(r){
   return `every ${n} ${u}s`;
 }
 function recurEnded(r){ return !!(r.endDate && r.nextDate > r.endDate); }
+// Up to RECUR_AUTO_MAX missed entries post automatically. A bigger backlog (often a wrong start date) waits for the user.
+const RECUR_AUTO_MAX = 400, RECUR_BATCH = 200;
+let _recurBusy = false, _recurLater = false;
+function recurIsDue(r, d){ const today = todayStr(); return d < today || (d === today && (r.time || '06:00') <= nowTime()); }
+function recurBacklog(r){
+  let d = r.nextDate, n = 0;
+  while(recurIsDue(r,d) && !(r.endDate && d > r.endDate) && n < 100000){ n++; const next = recurStep(r,d); if(!(next > d)) break; d = next; }
+  return n;
+}
+function recurPost(r, max){
+  let cnt=0, total=0, firstDate=null, lastDate=null;
+  while(cnt<max && recurIsDue(r,r.nextDate) && !recurEnded(r)){
+    const d = r.nextDate, next = recurStep(r,d);
+    if(!(next > d)) break;   // bad date or interval: never loop on the same day
+    applyTransaction({type:r.type, amount:r.amount, category:r.category, accountId:r.accountId, date:d, time:r.time||'06:00', note:[r.subcategory, r.note].filter(Boolean).join(' · ')+" (recurring)", subcategory:r.subcategory||'', toAccountId:r.toAccountId}, true, true);
+    r.nextDate = next; cnt++; total += Number(r.amount)||0; if(!firstDate) firstDate=d; lastDate=d;
+  }
+  return {cnt,total,firstDate,lastDate};
+}
 function processRecurring(){
-  const today = todayStr();
-  let applied = 0;
+  if(_recurBusy) return 0;
+  let applied = 0, waiting = 0, rules = 0;
   DB.recurring.forEach(r=>{
-    let guard=0, cnt=0, total=0, firstDate=null, lastDate=null;
-    const due = ()=> r.nextDate < today || (r.nextDate === today && (r.time || '06:00') <= nowTime());
-    while(due() && !recurEnded(r) && guard<400){
-      guard++;
-      applyTransaction({type:r.type, amount:r.amount, category:r.category, accountId:r.accountId, date:r.nextDate, time:r.time||'06:00', note:[r.subcategory, r.note].filter(Boolean).join(' · ')+" (recurring)", subcategory:r.subcategory||'', toAccountId:r.toAccountId}, true, true);
-      cnt++; total += Number(r.amount)||0; if(!firstDate) firstDate=r.nextDate; lastDate=r.nextDate;
-      r.nextDate = recurStep(r, r.nextDate);
-    }
-    if(cnt){
-      applied += cnt;
-      notifyRecurringApplied(r, cnt, total, firstDate, lastDate);
-    }
+    const n = recurBacklog(r);
+    if(n > RECUR_AUTO_MAX){ waiting += n; rules++; return; }
+    const x = recurPost(r, n);
+    if(x.cnt){ applied += x.cnt; notifyRecurringApplied(r, x.cnt, x.total, x.firstDate, x.lastDate); }
   });
   if(applied) persist();
+  if(waiting && !_recurLater) recurBanner(`⚠️ ${waiting} overdue recurring entries in ${rules} rule${rules>1?'s':''} are not added yet. Check the start date before adding.`, true);
+  else if(!waiting) document.getElementById('recurBanner')?.remove();
   return applied;
+}
+function recurBanner(text, ask){
+  let b = document.getElementById('recurBanner');
+  if(!b){
+    b = document.createElement('div'); b.id = 'recurBanner'; b.setAttribute('role','status');
+    b.style.cssText = 'position:fixed;left:12px;right:12px;bottom:84px;z-index:9999;background:var(--ink);color:var(--paper-dim);border-radius:12px;padding:12px;font-size:.82rem;';
+    document.body.appendChild(b);
+  }
+  b.textContent = text;
+  if(!ask) return;
+  const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:8px;margin-top:10px;';
+  [['Add all', recurCatchUp], ['Later', ()=>{ _recurLater = true; b.remove(); }]].forEach(([label,fn])=>{
+    const btn = document.createElement('button'); btn.className = 'btn secondary'; btn.textContent = label; btn.style.margin = '0'; btn.onclick = fn; row.appendChild(btn);
+  });
+  b.appendChild(row);
+}
+function recurCatchUp(){
+  if(_recurBusy) return;
+  const jobs = DB.recurring.map(r=>({r, left:recurBacklog(r), cnt:0, total:0, firstDate:null, lastDate:null})).filter(j=>j.left>0);
+  const all = jobs.reduce((a,j)=>a+j.left,0); let done = 0, k = 0;
+  _recurBusy = true;
+  const step = ()=>{
+    try{
+      const j = jobs[k];
+      if(!j){ _recurBusy = false; recurBanner(`✅ Added ${done} overdue entries.`); setTimeout(()=>document.getElementById('recurBanner')?.remove(), 4000); render(); return; }
+      const x = DB.recurring.includes(j.r) ? recurPost(j.r, Math.min(RECUR_BATCH, j.left)) : {cnt:0,total:0};
+      if(!persist()) throw new Error('not saved');
+      done += x.cnt; j.left -= x.cnt; j.cnt += x.cnt; j.total += x.total; j.firstDate = j.firstDate||x.firstDate; j.lastDate = x.lastDate||j.lastDate;
+      if(!x.cnt || j.left<=0){ if(j.cnt) notifyRecurringApplied(j.r, j.cnt, j.total, j.firstDate, j.lastDate); k++; }
+      recurBanner(`Adding overdue entries… ${done} of ${all}. Keep the app open.`);
+      setTimeout(step, 30);
+    }catch(e){
+      console.error(e); _recurBusy = false;
+      recurBanner(`⚠️ Stopped after ${done} of ${all}: saving failed (storage may be full). Restore your latest backup before trying again.`);
+    }
+  };
+  step();
 }
 
 /* ===================== TRANSACTION CORE ===================== */
@@ -1591,9 +1717,47 @@ function editTransaction(id, updates){
 function invLinkedSum(invId, date){
   return DB.transactions.filter(x=>x.invId===invId && (x.invKind==='return'||x.invKind==='profit') && x.date===date).reduce((a,x)=>a+Number(x.amount),0);
 }
+/* Every investment ledger line carries linkId = id of the record it belongs to ('init-<invId>' = initial funding).
+   Older data is linked once here; matches that are ambiguous are left unlinked, never guessed. */
+function linkInvestRecords(){
+  let changed=false;
+  const set=(o,k,v)=>{ o[k]=v; changed=true; };
+  const same=(a,b)=>Math.abs(Number(a)-Number(b))<0.005;
+  (DB.investments||[]).forEach(inv=>{
+    const adds=inv.additionalCapital||[], outs=inv.partialWithdrawals||[];
+    adds.concat(outs).forEach(e=>{ if(!e.id) set(e,'id',uid()); });
+    const funds=DB.transactions.filter(x=>x.invId===inv.id && x.invKind==='fund');
+    const taken=new Set(funds.map(x=>x.linkId).filter(Boolean));
+    const targets=[{id:'init-'+inv.id,amount:inv.capital,date:inv.date}].concat(adds);
+    targets.forEach(e=>{ if(taken.has(e.id)) return;
+      const m=funds.filter(x=>!x.linkId && x.date===e.date && same(x.amount,e.amount))
+        .sort((a,b)=>String(a.time||'').localeCompare(String(b.time||'')))[0];
+      if(m){ set(m,'linkId',e.id); taken.add(e.id); } });
+    const recs=invProfits().filter(r=>r.investmentId===inv.id && r.net!=null);
+    recs.forEach(r=>{ if(r.linkId) return;
+      const w=outs.filter(w=>w.exit && w.date===r.date && same(w.amount,r.net));
+      if(w.length===1) set(r,'linkId',w[0].id); });
+    const lines=DB.transactions.filter(x=>(x.invId===inv.id && (x.invKind==='return'||x.invKind==='profit')) || recs.some(r=>r.txId===x.id));
+    recs.forEach(r=>{ const x=lines.find(x=>x.id===r.txId); if(x && r.linkId && !x.linkId) set(x,'linkId',r.linkId); });
+    outs.forEach(w=>{
+      const linked=lines.filter(x=>x.linkId===w.id);
+      if(linked.some(x=>x.invKind==='return')) return;
+      const need=Number(w.amount)-linked.reduce((a,x)=>a+Number(x.amount),0);
+      const free=lines.filter(x=>!x.linkId && x.date===w.date);
+      if(!free.length) return;
+      let picks=[];
+      free.forEach((a,i)=>{ if(same(a.amount,need)) picks.push([a]);
+        free.slice(i+1).forEach(b=>{ if(a.invKind!==b.invKind && same(Number(a.amount)+Number(b.amount),need)) picks.push([a,b]); }); });
+      const sig=g=>g.map(x=>[x.invKind,x.amount,x.accountId,x.toAccountId].join()).sort().join('|');
+      if(picks.length && picks.every(g=>sig(g)===sig(picks[0]))) picks[0].forEach(x=>set(x,'linkId',w.id));
+    });
+  });
+  if(changed) persist();
+}
 // Deleting a ledger entry that belongs to an investment also updates the investment record,
 // so Ledger, Accounts and Invest always agree. Returns false if the user cancelled.
 function deleteTransactionSynced(id){
+  linkInvestRecords();
   const t = DB.transactions.find(x=>x.id===id); if(!t) return false;
   if(t.invProfitId){   // a category-profit entry: remove its Invest record together with the ledger line / balance
     const rec=invProfits().find(x=>x.id===t.invProfitId); if(rec) invSyncExit(rec,0);
@@ -1604,34 +1768,24 @@ function deleteTransactionSynced(id){
   }
   const inv = t.invId && DB.investments.find(i=>i.id===t.invId);
   if(!inv){ deleteTransaction(id); return true; }
-  if(t.invKind==='fund'){
-    const amt = Number(t.amount);
-    if(Number(inv.capital)===amt && inv.date===t.date){
+  if(t.invKind==='fund' || t.invKind==='return' || t.invKind==='profit'){
+    if(t.linkId==='init-'+inv.id){
       if(!confirm('This is the initial funding of the investment “'+inv.name+'”.\n\nDeleting it will delete the whole investment and its other ledger entries too. Continue?')) return false;
       DB.transactions.filter(x=>x.invId===inv.id).forEach(x=>deleteTransaction(x.id));
       DB.investments = DB.investments.filter(x=>x.id!==inv.id);
       persist(); return true;
     }
-    const arr = inv.additionalCapital||[];
-    const i = arr.findIndex(e=>Number(e.amount)===amt && e.date===t.date);
-    if(i>=0) arr.splice(i,1);
-    deleteTransaction(id); persist(); return true;
-  }
-  if(t.invKind==='return' || t.invKind==='profit'){
-    const group = DB.transactions.filter(x=>x.invId===inv.id && (x.invKind==='return'||x.invKind==='profit') && x.date===t.date);
-    if(group.length>1 && !confirm('This withdrawal from “'+inv.name+'” has '+group.length+' linked ledger entries (capital returned + profit). They will all be removed together and the investment restored. Continue?')) return false;
-    let sum = group.reduce((a,x)=>a+Number(x.amount),0);
-    const ex = (inv.partialWithdrawals||[]).find(w=>w.exit && w.date===t.date);
-    const rec = ex && invProfits().find(r=>r.investmentId===inv.id && r.net!=null && Math.abs(Number(r.net)-Number(ex.amount))<0.005);
-    if(rec && Math.abs(sum+Number(rec.amount)-Number(ex.amount))<0.005){
-      if(!confirm('Delete this exit? Its profit entry is removed too and the investment becomes active again.')) return false;
-      sum += Number(rec.amount);
-      if(DB.transactions.some(x=>x.id===rec.txId)) deleteTransaction(rec.txId);
-      DB.investProfits = invProfits().filter(r=>r.id!==rec.id);
+    const arr = (t.invKind==='fund' ? inv.additionalCapital : inv.partialWithdrawals) || [];
+    const i = t.linkId ? arr.findIndex(e=>e.id===t.linkId) : -1;
+    if(i<0){
+      if(!confirm('This older entry cannot be matched to one record in “'+inv.name+'”.\n\nOnly the ledger line will be deleted; the investment stays unchanged. Continue?')) return false;
+      deleteTransaction(id); persist(); return true;
     }
-    const pw = inv.partialWithdrawals||[];
-    const i = pw.findIndex(e=>e.date===t.date && Math.abs(Number(e.amount)-sum)<0.005);
-    if(i>=0){ const e = pw[i]; pw.splice(i,1); if(e.exit){ inv.status='active'; inv.actualProfit=null; } }
+    const group = DB.transactions.filter(x=>x.linkId===t.linkId);
+    if(group.length>1 && !confirm('This withdrawal from “'+inv.name+'” has '+group.length+' linked ledger entries (capital returned + profit). They will all be removed together and the investment restored. Continue?')) return false;
+    const e = arr.splice(i,1)[0];
+    if(e.exit){ inv.status='active'; inv.actualProfit=null; }
+    DB.investProfits = invProfits().filter(r=>r.linkId!==e.id);
     group.forEach(x=>deleteTransaction(x.id)); persist(); return true;
   }
   deleteTransaction(id); return true;
@@ -1808,6 +1962,7 @@ let investFilter = {q:"", status:"all", category:"all", sort:"default"};
 
 let toastHideTimer = null;
 function toast(msg, action){
+  if(_saveFailed && /saved|added|updated|deleted|exited|reinvested|done|imported|restored/i.test(msg)){ msg = '⚠️ NOT saved: see the warning'; action = null; }
   const t = document.getElementById('toast');
   if(toastHideTimer) clearTimeout(toastHideTimer);
   t.innerHTML = `<span>${escapeHtml(msg)}</span>` + (action ? `<button class="toast-action" id="toastActionBtn">${escapeHtml(action.label)}</button>` : '');
@@ -2133,6 +2288,77 @@ function openForecastBudgetSheet(m){
 }
 
 /* ===================== DASHBOARD ===================== */
+let uCalM=null, uCalSel=null;
+const U_COL={Ledger:'#607d8b',Upcoming:'#c0392b',Recurring:'#2e7d32',Invest:'#1f7a8c','Card/EMI':'#e67e22',Reminder:'#8e44ad',Other:'#b9770e'};
+function uCalEvents(month){
+  const [y,m]=month.split('-').map(Number), ev={};
+  const add=(d,k,title,amt,go)=>{ d=String(d||'').slice(0,10); if(d.slice(0,7)===month) (ev[d]=ev[d]||[]).push({k,title,amt,go}); };
+  const safe=f=>{ try{ f(); }catch(e){} };   // one bad source must not hide the others
+  safe(()=>{ const day={}; DB.transactions.forEach(t=>{ if(t.hidden||t.type==='transfer'||String(t.date).slice(0,7)!==month) return; const k=t.date+'|'+t.type; day[k]=(day[k]||0)+(Number(t.amount)||0); });
+    for(const k in day){ const [d,type]=k.split('|'); add(d,'Ledger',type==='income'?'Income':'Expense',day[k],'transactions'); } });
+  safe(()=>(DB.settings.upcomingExp||[]).forEach(x=>add(x.date,'Upcoming',x.category,upAmount(x),'up:'+x.id)));
+  safe(()=>DB.recurring.forEach(r=>{ let d=r.nextDate, n=0; while(d && d.slice(0,7)<=month && n++<800){ if(r.endDate&&d>r.endDate) break; add(d,'Recurring',r.note||r.category||'Recurring',r.amount,'rec:'+r.id); d=recurStep(r,d); } }));
+  safe(()=>DB.investments.forEach(i=>add(i.startDate||i.openDate,'Invest','Invested: '+(i.name||''),investNetCapital(i),'invest')));
+  safe(()=>{ const label={mat:'Maturity',profit:'Profit date',got:'Profit received',div:'Dividend',divr:'Dividend',gsec:'G-Sec coupon'}, iv=invCalEvents(y,m-1); for(const d in iv) iv[d].forEach(e=>add(d,'Invest',(label[e.t]||'Invest')+': '+e.name,e.amt,'invest')); });
+  safe(()=>{ const cc=ccCalData(month).ev; for(const d in cc) cc[d].forEach(e=>{ if(e.c==='#e67e22'||e.c==='#8e44ad') add(d,'Card/EMI',e.title+' · '+e.sub,e.amt,'cards'); }); });
+  safe(()=>(DB.settings.calEvents||[]).forEach(x=>add(x.date,'Reminder',x.title,null,'ev:'+x.id)));
+  safe(()=>(DB.settings.docs||[]).forEach(x=>add(x.expiry,'Reminder','Expiry: '+x.name,null,'docs')));
+  safe(()=>DB.electricity.forEach(x=>add(x.date,'Other','Electricity entry',x.recharged||null,'elec:'+x.id)));
+  safe(()=>{ const h=JSON.parse(localStorage.getItem('mh360'))||{}; [['vitals','Vitals'],['labs','Lab'],['meds','Medicine'],['ex','Exercise']].forEach(([k,n])=>(h[k]||[]).forEach(x=>add(x.date||x.d||x.start,'Other','Health · '+n+(x.name?': '+x.name:''),null,'health'))); });
+  safe(()=>{ const b=JSON.parse(localStorage.getItem('stockmaster_db_v1'))||{}; (b.invoices||[]).forEach(v=>add(v.dueDate,'Other','Business invoice due '+(v.number||''),null,'biz'));
+    const c={}; (b.sales||[]).forEach(v=>{ c[v.date]=(c[v.date]||0)+1; }); for(const d in c) add(d,'Other','Business sales ('+c[d]+')',null,'biz'); });
+  return ev;
+}
+function uCalHtml(){
+  const today=todayStr(); uCalM=uCalM||today.slice(0,7); uCalSel=uCalSel||today;
+  const [y,m]=uCalM.split('-').map(Number), ev=uCalEvents(uCalM), first=new Date(y,m-1,1).getDay(), dim=new Date(y,m,0).getDate();
+  let cells=['S','M','T','W','T','F','S'].map(x=>`<b style="font-size:.7rem;">${x}</b>`).join('')+'<span></span>'.repeat(first);
+  for(let d=1;d<=dim;d++){
+    const ds=uCalM+'-'+String(d).padStart(2,'0'), dots=[...new Set((ev[ds]||[]).map(e=>U_COL[e.k]))].slice(0,4);
+    cells+=`<div onclick="uCalPick('${ds}')" style="padding:5px 0;border-radius:8px;cursor:pointer;border:1px solid ${ds===uCalSel?'currentColor':ds===today?'#1f7a8c':'transparent'};">${d}<div style="height:6px;line-height:6px;">${dots.map(c=>`<i style="display:inline-block;width:5px;height:5px;border-radius:50%;background:${c};margin:0 1px;"></i>`).join('')}</div></div>`;
+  }
+  const rows=(ev[uCalSel]||[]).map(e=>`<div class="tx" style="cursor:pointer;" onclick="uCalGo('${e.go}')"><div class="ic" style="color:${U_COL[e.k]};">●</div><div class="mid"><div class="t1">${escapeHtml(e.title)}</div><div class="t2">${e.k}</div></div><div class="amt mono">${e.amt==null?'›':fmt(e.amt)}</div></div>`).join('');
+  const head=`<div class="section-title" role="button" style="cursor:pointer;" onclick="uCalToggle()"><span>${uCalIsOpen?'▾':'▸'} 🗓️ My Calendar</span></div>`;
+  if(!uCalIsOpen) return `<div id="uCalBox">${head}</div>`;
+  return `<div id="uCalBox" style="touch-action:pan-y;">${head}<div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;"><button class="btn secondary" style="width:auto;margin:0;" onclick="uCalShift(-1)">‹</button><b>${monthLabel(uCalM)}</b><button class="btn secondary" style="width:auto;margin:0;" onclick="uCalShift(1)">›</button></div>
+    <div style="display:grid;grid-template-columns:repeat(7,1fr);text-align:center;gap:2px;margin-top:8px;">${cells}</div>
+    <div class="home-small">${Object.entries(U_COL).map(([k,c])=>`<span style="color:${c};">●</span> ${k}`).join(' · ')}</div></div>
+    <div class="card"><b>${fmtDMY(uCalSel)}</b>${rows||'<div class="empty">No entries</div>'}<button class="btn" onclick="uCalAdd()">+ Add on this date</button></div></div>`;
+}
+let uCalIsOpen=false;
+function uCalToggle(){ uCalIsOpen=!uCalIsOpen; uCalPaint(); }
+function uCalPaint(){ const b=document.getElementById('uCalBox'); if(!b) return; const t=document.createElement('div'); t.innerHTML=uCalHtml(); const n=t.querySelector('#uCalBox'); b.innerHTML=n.innerHTML; b.style.touchAction=n.style.touchAction; }
+function uCalShift(n){ const [y,m]=uCalM.split('-').map(Number); uCalM=ymdLocal(new Date(y,m-1+n,1)).slice(0,7); uCalSel=uCalM+'-01'; uCalPaint(); }
+function uCalPick(d){ uCalSel=d; uCalPaint(); }
+function uCalGo(go){
+  const [k,id]=go.split(':');
+  if(k==='up') return openUpcomingSheet(id);
+  if(k==='rec') return openRecurringSheet(id);
+  if(k==='ev') return uCalReminder(id);
+  if(k==='docs') return openDocs();
+  if(k==='elec') return openElectricitySheet(id);
+  if(k==='health'||k==='biz') currentView=k==='biz'?'biz':'health'; else currentView=k;
+  render();
+}
+function uCalReminder(id){
+  const list=DB.settings.calEvents||[], old=list.find(x=>x.id===id);
+  openSheet(`<h3>${old?'Edit':'Add'} Reminder</h3><div class="field"><label>Title</label><input id="ueT" value="${escapeHtml(old&&old.title||'')}"></div><div class="field"><label>Date</label><input id="ueD" type="date" value="${old?old.date:uCalSel}"></div><button class="btn" id="ueS">Save</button>${old?'<button class="btn secondary" id="ueX" style="margin-top:8px;">Delete</button>':''}`);
+  const g=i=>document.getElementById(i), done=n=>{ DB.settings.calEvents=n; persist(); closeSheet(); render(); scheduleAlertCheck(); };
+  g('ueS').onclick=()=>{ const title=g('ueT').value.trim(), date=g('ueD').value; if(!title||!date){ toast('Enter title and date'); return; } const it={id:old?old.id:uid(),title,date}; done(old?list.map(x=>x.id===id?it:x):[...list,it]); };
+  if(old) g('ueX').onclick=()=>{ if(confirm('Delete?')) done(list.filter(x=>x.id!==id)); };
+}
+function uCalAdd(){
+  const opts=[['🔔 Reminder','uCalReminder()'],['💸 Expense',"uCalTx('expense')"],['💰 Income',"uCalTx('income')"],['📁 Upcoming expense','uCalUp()'],['🔁 Recurring','openRecurringSheet()'],['📆 Card EMI','ccEmiSheet()'],['📈 Investment','openInvestMoreSheet()'],['📄 Document expiry','uCalDoc()'],['⚡ Electricity','openElectricitySheet()']];
+  openSheet(`<h3>Add · ${fmtDMY(uCalSel)}</h3>${opts.map(([t,f])=>`<button class="btn secondary" style="margin-top:8px;" onclick="closeSheet();${f}">${t}</button>`).join('')}`);
+}
+function uCalTx(type){ if(uCalSel>todayStr()){ toast('Future dates: use Upcoming expense or Reminder'); return; } openTxFullScreen(type); txfsState.date=uCalSel; renderTxfs(); }
+function uCalUp(){ openUpcomingSheet(); document.getElementById('upDate').value=uCalSel; }
+function uCalDoc(){ editDoc(); document.getElementById('dE').value=uCalSel; }
+(function(){ let x=0,y=0,on=false;
+  document.addEventListener('touchstart',e=>{ on=e.touches.length===1&&!!e.target.closest('#uCalBox'); if(on){ x=e.touches[0].clientX; y=e.touches[0].clientY; } },{passive:true});
+  document.addEventListener('touchend',e=>{ if(!on) return; on=false; const t=e.changedTouches[0], dx=t.clientX-x, dy=t.clientY-y; if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)*1.5) uCalShift(dx<0?1:-1); },{passive:true});
+})();
 function viewDashboard(){
   const sr = savingsRate();
   const score = healthScore();
@@ -2165,6 +2391,7 @@ function viewDashboard(){
     </div>
 
     ${fcCard()}
+    ${uCalHtml()}
 
     ${budgetTotal ? `<div class="section-title">Budget status <a href="#" data-nav="budget">Manage →</a></div>
       <div class="home-alert">
@@ -2187,7 +2414,7 @@ function viewDashboard(){
 
     <div class="section-title">Expense by Category <a href="#" data-nav="transactions">Details →</a></div>
     <div class="card">
-      ${cats.length? `<canvas id="pieChart" height="150"></canvas><div class="legend">${cats.map((c,i)=>`<span class="li"><span class="dot" style="background:${pieColor(i)}"></span>${c[0]} · ${fmt(c[1])}</span>`).join('')}</div>` : `<div class="empty"><div class="big">📊</div>No expenses logged this month yet.</div>`}
+      ${cats.length? `<canvas id="pieChart" height="150" style="cursor:pointer;"></canvas><div id="pieInfo" class="home-small" style="text-align:center;margin:6px 0;">Tap a colour to see its amount</div><div class="legend">${cats.map((c,i)=>`<span class="li" data-pie="${i}" style="cursor:pointer;"><span class="dot" style="background:${pieColor(i)}"></span>${c[0]} · ${fmt(c[1])}</span>`).join('')}</div>` : `<div class="empty"><div class="big">📊</div>No expenses logged this month yet.</div>`}
     </div>
 
     ${electricityBlock()}
@@ -2367,6 +2594,24 @@ function drawBarChart(){
     drawBarChart();
   };
 }
+let pieSel=-1;
+function piePick(i){
+  const data=expenseByCategory(), box=document.getElementById('pieInfo'); if(!box) return;
+  pieSel=(i===pieSel||!data[i])?-1:i;
+  const total=data.reduce((a,d)=>a+d[1],0)||1, d=data[pieSel];
+  box.innerHTML=d?`<span style="color:${pieColor(pieSel)};">●</span> <b>${escapeHtml(d[0])}</b> · <b class="mono">${fmt(d[1])}</b> · ${Math.round(d[1]/total*100)}% of ${fmt(total)}`:'Tap a colour to see its amount';
+  drawPieChart();
+}
+document.addEventListener('click',e=>{
+  const li=e.target.closest('[data-pie]'); if(li) return piePick(+li.dataset.pie);
+  if(e.target.id!=='pieChart') return;
+  const b=e.target.getBoundingClientRect(), x=e.clientX-b.left-b.width/2, y=e.clientY-b.top-b.height/2;
+  const r=Math.min(b.width,b.height)/2-6, dist=Math.hypot(x,y); if(dist>r+8||dist<r*0.55) return;
+  const data=expenseByCategory(), total=data.reduce((a,d)=>a+d[1],0)||1;
+  let ang=Math.atan2(y,x)+Math.PI/2; if(ang<0) ang+=Math.PI*2;
+  let end=0; const i=data.findIndex(d=>(end+=d[1]/total*Math.PI*2)>=ang);
+  if(i>=0) piePick(i);
+});
 function drawPieChart(){
   const cv = document.getElementById('pieChart'); if(!cv) return;
   const ctx = cv.getContext('2d');
@@ -2374,13 +2619,14 @@ function drawPieChart(){
   const w = cv.clientWidth, h = 150;
   cv.width = w*dpr; cv.height = h*dpr; ctx.scale(dpr,dpr);
   const data = expenseByCategory();
+  if(!document.getElementById('pieInfo')?.querySelector('b')) pieSel=-1;
   const total = data.reduce((s,d)=>s+d[1],0) || 1;
   let start = -Math.PI/2;
   const cx = w/2, cy = h/2, r = Math.min(w,h)/2 - 6;
   data.forEach((d,i)=>{
     const slice = (d[1]/total)*Math.PI*2;
     ctx.beginPath(); ctx.moveTo(cx,cy);
-    ctx.arc(cx,cy,r,start,start+slice);
+    ctx.arc(cx,cy,i===pieSel?r+5:r,start,start+slice);
     ctx.closePath(); ctx.fillStyle = pieColor(i); ctx.fill();
     start += slice;
   });
@@ -2508,7 +2754,7 @@ function ledgerDayGroupHtml(date, items){
   // inside each block: highest amount (folder total) → lowest.
   const amt = t=>Number(t.amount)||0;
   const rank = k=> k.startsWith('income|') ? 0 : k.startsWith('expense|') ? 1 : 2;
-  const gTotal = k=> byKey[k].reduce((s,t)=>s+amt(t),0);
+  const gTotal = k=> byKey[k].filter(t=>!t.hidden).reduce((s,t)=>s+amt(t),0);
   order.forEach(k=> byKey[k].sort((a,b)=> amt(b)-amt(a) || (b.time||'').localeCompare(a.time||'')));
   order.sort((a,b)=> rank(a)-rank(b) || gTotal(b)-gTotal(a));
   return order.map(key=>{
@@ -2517,13 +2763,13 @@ function ledgerDayGroupHtml(date, items){
     const label = key.split('|')[1];
     const icon = key.startsWith('transfer|') ? '⇄' : catIcon(label);
     const totColor = group[0].type==='income'?'var(--ledger)':group[0].type==='expense'?'var(--rust)':'var(--ink-soft)';
-    const total = group.reduce((s,t)=>s+Number(t.amount),0);
+    const total = group.filter(t=>!t.hidden).reduce((s,t)=>s+amt(t),0);
     const sign = group[0].type==='income'?'+':group[0].type==='expense'?'−':'';
     const panelKey = date+'|'+key;
     const open = !!ledgerCatPanelOpen[panelKey];
     return `<div class="cat-acc-item">
       <button class="cat-acc-hd" data-ledgercatpanel="${escapeHtml(panelKey)}">
-        <span>${icon} ${escapeHtml(label)} <span style="font-weight:400;color:var(--ink-soft);">(${group.length})</span></span>
+        <span style="min-width:0;text-align:left;">${icon} ${escapeHtml(label)} <span style="font-weight:400;color:var(--ink-soft);">(${group.length})</span>${(()=>{ const p=patientStats(group.filter(t=>!t.hidden)); return p.total ? `<span style="display:block;margin-top:2px;font-size:0.75rem;font-weight:400;color:var(--ink-soft);">👥 N ${p.n} · O ${p.o} · T ${p.total}</span>` : ''; })()}</span>
         <span style="display:flex;align-items:center;gap:8px;">
           <span class="mono" style="font-size:0.85rem;font-weight:600;color:${totColor};">${sign}${fmt(total)}</span>
           <span class="chev">${open?'▾':'▸'}</span>
@@ -2671,7 +2917,7 @@ function viewTransactions(){
       const dayTotal=groups[date].filter(t=>!t.hidden&&t.type==='income').reduce((s,t)=>s+Number(t.amount),0)-groups[date].filter(t=>!t.hidden&&t.type==='expense').reduce((s,t)=>s+Number(t.amount),0);
       const open = (date in ledgerDatePanelOpen) ? ledgerDatePanelOpen[date] : (ledgerDatePanelOpen[date]=idx===0);
       return `<button class="ledger-day" data-ledgerdatepanel="${date}">
-        <span class="ld-left"><span class="chev">${open?'▾':'▸'}</span>${fmtDateShort(date)} <span class="ld-count">(${groups[date].length})</span>${(()=>{ const pd=patientStats(groups[date].filter(t=>!t.hidden)); return pd.total ? ` <span class="ld-count" style="text-transform:none;letter-spacing:0;">👥 ${pd.total} <small>(N ${pd.n} · O ${pd.o})</small></span>` : ''; })()}</span>
+        <span class="ld-left"><span class="chev">${open?'▾':'▸'}</span>${fmtDateShort(date)} <span class="ld-count">${new Date(date+'T00:00:00').toLocaleDateString('en-US',{weekday:'short'})}</span> <span class="ld-count">(${groups[date].length})</span>${(()=>{ const pd=patientStats(groups[date].filter(t=>!t.hidden)); return pd.total ? ` <span class="ld-count" style="text-transform:none;letter-spacing:0;">👥 ${pd.total} <small>(N ${pd.n} · O ${pd.o})</small></span>` : ''; })()}</span>
         <span class="ledger-day-total" style="color:${dayTotal>=0?'var(--pos)':'var(--rust)'}">${dayTotal>=0?'+':'−'}${fmt(Math.abs(dayTotal))}</span>
       </button>${open?(type==='all' ? ledgerTypeBoxesHtml(date, groups[date]) : `<div class="card">${ledgerDayGroupHtml(date, groups[date])}</div>`):''}`;
     }).join('') : `<div class="card empty"><div class="big">🔎</div>No matching transactions.<br><span style="font-size:.72rem">Try another search or filter.</span></div>`}
@@ -2769,23 +3015,22 @@ function openEditTransactionSheet(id){
     } else {
       updates.category = document.getElementById('eCategory').value;
     }
-    const oldAmt = Number(t.amount), oldDate = t.date;
+    linkInvestRecords();
     const _wInv = (t.invId && (t.invKind==='return'||t.invKind==='profit')) ? DB.investments.find(x=>x.id===t.invId) : null;
-    const _wPre = _wInv ? invLinkedSum(t.invId, oldDate) : 0;
     editTransaction(id, updates);
-    if(_wInv){   // keep the investment's withdrawal record in step with the edited ledger entry
-      const e = (_wInv.partialWithdrawals||[]).find(x=>x.date===oldDate && Math.abs(Number(x.amount)-_wPre)<0.005);
-      if(e){ e.date = date; e.amount = invLinkedSum(t.invId, date); persist(); }
+    if(_wInv && t.linkId){   // keep the linked withdrawal record in step
+      const e = (_wInv.partialWithdrawals||[]).find(x=>x.id===t.linkId);
+      if(e){
+        e.date = date; e.amount = DB.transactions.filter(x=>x.linkId===e.id).reduce((a,x)=>a+Number(x.amount),0);
+        invProfits().filter(r=>r.linkId===e.id).forEach(r=>{ r.net = e.amount; });
+        persist();
+      }
     }
-    // keep the investment record in step when a funding transfer is edited (matched by its old amount + date)
-    if(isTransfer && t.invId && t.invKind==='fund'){
+    if(isTransfer && t.invId && t.invKind==='fund' && t.linkId){
       const inv = DB.investments.find(x=>x.id===t.invId);
       if(inv){
-        if(Number(inv.capital)===oldAmt && inv.date===oldDate){ inv.capital = amount; inv.date = date; }
-        else {
-          const e = (inv.additionalCapital||[]).find(x=>Number(x.amount)===oldAmt && x.date===oldDate);
-          if(e){ e.amount = amount; e.date = date; }
-        }
+        if(t.linkId==='init-'+inv.id){ inv.capital = amount; inv.date = date; }
+        else { const e = (inv.additionalCapital||[]).find(x=>x.id===t.linkId); if(e){ e.amount = amount; e.date = date; } }
         persist();
       }
     }
@@ -2892,6 +3137,7 @@ function openUpcomingSheet(id){
       <optgroup label="Credit card bill">${ccCards().map(a=>`<option value="cc:${a.id}" ${old&&old.src==='cc:'+a.id?'selected':''}>${escapeHtml(ccName(a))} bill</option>`).join('')}</optgroup>
       <optgroup label="EMI">${(DB.ccEmis||[]).filter(p=>p.status==='active').map(p=>`<option value="emi:${p.id}" ${old&&old.src==='emi:'+p.id?'selected':''}>${escapeHtml(p.name)} EMI</option>`).join('')}</optgroup></select></div>
     <div class="field"><label>Amount (৳)</label><input id="upAmt" type="number" inputmode="decimal" min="0" value="${old?upAmount(old):''}"></div>
+    <div class="field"><label>Date (shows in calendar)</label><input id="upDate" type="date" value="${old&&old.date||''}"></div>
     <div class="field"><label>Note (optional)</label><input id="upNote" value="${escapeHtml(old&&old.note||'')}"></div>
     <button class="btn" id="upSave">Save</button>${old?'<button class="btn secondary" id="upDel" style="margin-top:8px;color:var(--rust);">Delete</button>':''}`);
   const g=i=>document.getElementById(i);
@@ -2903,7 +3149,7 @@ function openUpcomingSheet(id){
   g('upSave').onclick=()=>{
     const amount=parseFloat(g('upAmt').value);
     if(!linked() && !(amount>0)){ toast('Enter an amount'); return; }
-    const sel=g('upCat'), item={id:old?old.id:uid(), category:linked()?sel.options[sel.selectedIndex].text:sel.value, src:linked()?sel.value:undefined, amount:amount||0, note:g('upNote').value.trim()};
+    const sel=g('upCat'), item={id:old?old.id:uid(), category:linked()?sel.options[sel.selectedIndex].text:sel.value, src:linked()?sel.value:undefined, amount:amount||0, date:g('upDate').value, note:g('upNote').value.trim()};
     done(old?list.map(x=>x.id===old.id?item:x):[...list,item]);
   };
   if(old) g('upDel').onclick=()=>{ if(confirm('Delete this item?')) done(list.filter(x=>x.id!==old.id)); };
@@ -4045,8 +4291,8 @@ function openAddInvestmentSheet(prefill){
   // when editing: find the ledger transfer that funded this investment, and (if opened from a ledger row) the transfer itself
   const _editInv = prefill.editId ? DB.investments.find(x=>x.id===prefill.editId) : null;
   const _openedTx = prefill.txId ? DB.transactions.find(x=>x.id===prefill.txId) : null;
-  const _fundTx = !_editInv ? null : ((_openedTx && _openedTx.invKind==='fund') ? _openedTx :
-    DB.transactions.find(x=>x.invId===_editInv.id && x.type==='transfer' && x.invKind==='fund' && x.date===_editInv.date && Number(x.amount)===Number(_editInv.capital)));
+  linkInvestRecords();
+  const _fundTx = !_editInv ? null : DB.transactions.find(x=>x.invId===_editInv.id && x.linkId==='init-'+_editInv.id);
   const _retTx = (_openedTx && _openedTx.type==='transfer' && _openedTx.invKind!=='fund') ? _openedTx : null;
   const remOpts = [{v:30,l:'30d before'},{v:7,l:'7d before'},{v:1,l:'1d before'},{v:0,l:'On maturity'},{v:-7,l:'7d after'}];
   const remSelected = prefill.reminderDays || (DB.settings.reminderDaysDefault||[30,7,1,0,-7]);
@@ -4092,6 +4338,11 @@ function openAddInvestmentSheet(prefill){
     </div>
     <div class="field"><label>Sub-category</label><input id="iSubcat" list="subcatList" placeholder="Select or type your own" value="${escapeHtml(prefill.subcategory||'')}"><datalist id="subcatList"></datalist></div>
     <div class="field"><label>Institution / Bank Name (optional)</label><input id="iInstitution" placeholder="e.g. City Bank Ltd." value="${escapeHtml(prefill.institution||'')}"></div>
+    <div class="row2">
+      <div class="field"><label>Total Units (optional)</label><input id="iUnits" type="number" inputmode="decimal" step="any" min="0" placeholder="0" value="${_editInv&&_editInv.units||''}"></div>
+      <div class="field"><label>NAV per Unit (৳)</label><input id="iNav" type="number" inputmode="decimal" step="any" min="0" placeholder="0" value="${_editInv&&_editInv.nav||''}"></div>
+    </div>
+    <div id="iUnitHint" style="font-size:0.72rem;color:var(--ink-soft);margin:-6px 0 10px;"></div>
     ${promoMode ? promoBlock+`<input id="iCapital" type="hidden" value="${prefill.capital||''}">
     <div class="field"><label>Funding Account (optional)</label><select id="iAccount"><option value="">— None —</option>${accOptions()}</select></div>` : `<div class="row2">
       <div class="field"><label>Capital Amount (৳)</label><input id="iCapital" type="number" placeholder="0" value="${prefill.capital||''}"></div>
@@ -4242,6 +4493,16 @@ function openAddInvestmentSheet(prefill){
     syncPromo();
   }
 
+  // Total Units × NAV fills the Price (or Capital) field
+  const syncUnits = fill=>{
+    const u = parseFloat(document.getElementById('iUnits').value)||0, v = parseFloat(document.getElementById('iNav').value)||0;
+    const amt = Math.round(u*v*100)/100, target = promoMode ? 'Price' : 'Capital';
+    document.getElementById('iUnitHint').textContent = amt>0 ? `${u} units × ৳${v} = ৳${amt.toLocaleString('en-IN')} (${target})` : `Enter both to calculate ${target} automatically`;
+    if(fill && amt>0){ const el = document.getElementById(promoMode?'iPrice':'iCapital'); el.value = amt; el.dispatchEvent(new Event('input')); }
+  };
+  ['iUnits','iNav'].forEach(id=> document.getElementById(id).addEventListener('input', ()=>syncUnits(true)));
+  syncUnits(false);
+
   const catSelect = document.getElementById('iCat');
 
   const invAccSel = document.getElementById('iInvAccount');
@@ -4304,6 +4565,7 @@ function openAddInvestmentSheet(prefill){
       inv.subcategory = document.getElementById('iSubcat').value.trim();
       inv.institution = document.getElementById('iInstitution').value.trim();
       inv.capital = capital;
+      inv.units = parseFloat(document.getElementById('iUnits').value)||0; inv.nav = parseFloat(document.getElementById('iNav').value)||0;
       inv.rateType = document.getElementById('iRateType').value;
       inv.rateValue = parseFloat(document.getElementById('iRate').value)||0;
       inv.bonusType = document.getElementById('iBonusType').value; inv.bonusValue = parseFloat(document.getElementById('iBonus').value)||0;
@@ -4320,7 +4582,7 @@ function openAddInvestmentSheet(prefill){
       const fx = _fundTx ? DB.transactions.find(x=>x.id===_fundTx.id) : null;
       if(accId){
         if(fx) editTransaction(fx.id, {amount:capital, date:inv.date, time:nowTime(), accountId:accId, toAccountId:newHold.id});
-        else applyTransaction({type:'transfer', amount:capital, accountId:accId, toAccountId:newHold.id, invId:inv.id, invKind:'fund', date:inv.date, time:nowTime(), note:'Invested in '+name}, true);
+        else applyTransaction({type:'transfer', amount:capital, accountId:accId, toAccountId:newHold.id, invId:inv.id, linkId:'init-'+inv.id, invKind:'fund', date:inv.date, time:nowTime(), note:'Invested in '+name}, true);
       }
       // the investment's account changed: re-point its other transfers so nothing is left on the old account
       if(newHold.id!==oldHold.id){
@@ -4348,9 +4610,10 @@ function openAddInvestmentSheet(prefill){
       notes: document.getElementById('iNotes').value, fundedAccountId: accId||null, investAccountId: invAccId||null
     };
     if(promoMode){ inv.promoMode=true; inv.price=parseFloat(document.getElementById('iPrice').value)||0; inv.promoDiscount=parseFloat(document.getElementById('iPromo').value)||0; inv.earnPct=parseFloat(document.getElementById('iEarn').value)||0; inv.earnType=document.getElementById('iEarnType').value; }
+    inv.units = parseFloat(document.getElementById('iUnits').value)||0; inv.nav = parseFloat(document.getElementById('iNav').value)||0;
     DB.investments.push(inv);
     if(accId){
-      applyTransaction({type:'transfer', amount:capital, accountId:accId, toAccountId:invHoldAccount(inv).id, invId:inv.id, invKind:'fund', date:inv.date, time:nowTime(), note:'Invested in '+name}, true);   // money moves to the investment: neutral, never an expense
+      applyTransaction({type:'transfer', amount:capital, accountId:accId, toAccountId:invHoldAccount(inv).id, invId:inv.id, linkId:'init-'+inv.id, invKind:'fund', date:inv.date, time:nowTime(), note:'Invested in '+name}, true);   // money moves to the investment: neutral, never an expense
     }
     if(prefill.linkedFromId){
       const prev = DB.investments.find(x=>x.id===prefill.linkedFromId);
@@ -4549,14 +4812,15 @@ function openInvestProfitSheet(editId, presetCat, opts){
       const holdId=invHoldAccount(exitInv).id;
       if(accountId===holdId){ toast('Pick the account that receives the money'); return; }
       const gain=r2(net-capLeft), principal=Math.max(0,Math.min(net,capLeft));
-      exitInv.partialWithdrawals.push({date, amount:net, exit:true});
+      const linkId = uid();
+      exitInv.partialWithdrawals.push({id:linkId, date, amount:net, exit:true});
       exitInv.status='withdrawn'; exitInv.actualProfit=gain;
-      if(principal>0) applyTransaction({type:'transfer', amount:principal, accountId:holdId, toAccountId:accountId, invId:exitInv.id, invKind:'return', date, time:nowTime(), note:'Capital returned: '+exitInv.name}, true);
+      if(principal>0) applyTransaction({type:'transfer', amount:principal, accountId:holdId, toAccountId:accountId, invId:exitInv.id, linkId, invKind:'return', date, time:nowTime(), note:'Capital returned: '+exitInv.name}, true);
       if(gain>0){
         const pid=uid();
-        const tx={id:uid(),type:'income',amount:gain,accountId,category:'Investment Profit',date,time:nowTime(),note:invProfitNote(cat,note),invProfitId:pid,invCat:cat,invKind:'catprofit'};
+        const tx={id:uid(),type:'income',amount:gain,accountId,category:'Investment Profit',date,time:nowTime(),note:invProfitNote(cat,note),invProfitId:pid,invCat:cat,invKind:'catprofit',linkId};
         applyTransaction(tx,true);
-        invProfits().unshift({id:pid,date,category:cat,investmentId:exitInv.id,amount:gain,capital:r2(capLeft),net:r2(net),accountId,note:note.trim(),txId:tx.id});
+        invProfits().unshift({id:pid,date,category:cat,investmentId:exitInv.id,amount:gain,capital:r2(capLeft),net:r2(net),accountId,note:note.trim(),txId:tx.id,linkId});
       }
       persist(); closeSheet(); render(); toast('Investment exited'); return;
     }
@@ -4571,7 +4835,7 @@ function openInvestProfitSheet(editId, presetCat, opts){
     if(e){
       const tx=DB.transactions.find(t=>t.id===e.txId);
       if(tx) editTransaction(tx.id,{amount:amt,date,accountId,time:nowTime(),note:invProfitNote(cat,note),invCat:cat});
-      else{ const nt={id:uid(),type:'income',amount:amt,accountId,category:'Investment Profit',date,time:nowTime(),note:invProfitNote(cat,note),invProfitId:e.id,invCat:cat,invKind:'catprofit'}; applyTransaction(nt,true); e.txId=nt.id; }
+      else{ const nt={id:uid(),type:'income',amount:amt,accountId,category:'Investment Profit',date,time:nowTime(),note:invProfitNote(cat,note),invProfitId:e.id,invCat:cat,invKind:'catprofit',linkId:e.linkId}; applyTransaction(nt,true); e.txId=nt.id; }
       if((investmentId||'')===e.investmentId) invSyncExit(e,amt);
       Object.assign(e,{category:cat,investmentId:investmentId||'',amount:amt,capital,net:netVal,date,accountId,note:note.trim()});
     } else {
@@ -4585,9 +4849,10 @@ function openInvestProfitSheet(editId, presetCat, opts){
 }
 // keep an exited investment's history in step with its profit record
 function invSyncExit(rec, amount){
+  linkInvestRecords();
   const inv=DB.investments.find(i=>i.id===rec.investmentId); if(!inv || rec.net==null) return;
-  const x=(inv.partialWithdrawals||[]).find(w=>w.exit && Math.abs(Number(w.amount)-Number(rec.net))<0.005);
-  if(x){ x.amount=r2(Number(rec.capital)+amount); inv.actualProfit=amount; }
+  const x=(inv.partialWithdrawals||[]).find(w=>w.exit && w.id===rec.linkId);
+  if(x){ x.amount=r2(Number(rec.capital)+amount); rec.net=x.amount; inv.actualProfit=amount; }
 }
 function deleteInvestProfit(id){
   const e=invProfits().find(x=>x.id===id); if(!e) return;
@@ -4886,13 +5151,14 @@ function openInvestExitSheetOld(id){
     const date = document.getElementById('eDate').value || todayStr();
     const accId = document.getElementById('eAccount').value;
     const capLeft = investNetCapital(inv);          // capital still invested, measured BEFORE this exit is recorded
-    inv.partialWithdrawals.push({date, amount:amt, exit:true});
+    const linkId = uid();
+    inv.partialWithdrawals.push({id:linkId, date, amount:amt, exit:true});
     inv.status = 'withdrawn';
     inv.actualProfit = amt - capLeft;
     if(accId){
       const principal = Math.max(0, Math.min(amt, capLeft)), gain = amt - capLeft;   // capital back = neutral transfer, only the gain is income
-      if(principal>0) applyTransaction({type:'transfer', amount:principal, accountId:invHoldAccount(inv).id, toAccountId:accId, invId:inv.id, invKind:'return', date, time:nowTime(), note:'Capital returned: '+inv.name}, true);
-      if(gain>0) applyTransaction({type:'income', amount:gain, accountId:accId, category:'Investment Profit', invId:inv.id, invKind:'profit', date, note:'Profit from exited investment: '+inv.name}, true);
+      if(principal>0) applyTransaction({type:'transfer', amount:principal, accountId:invHoldAccount(inv).id, toAccountId:accId, invId:inv.id, linkId, invKind:'return', date, time:nowTime(), note:'Capital returned: '+inv.name}, true);
+      if(gain>0) applyTransaction({type:'income', amount:gain, accountId:accId, category:'Investment Profit', invId:inv.id, linkId, invKind:'profit', date, note:'Profit from exited investment: '+inv.name}, true);
     }
     persist(); closeSheet(); render(); toast("Investment exited");
   };
@@ -4940,19 +5206,21 @@ function openInvestFundSheet(id,kind){
     const date = document.getElementById('fDate2').value||todayStr();
     const accId = document.getElementById('fAcc2').value;
     if(kind==='add'){
-      inv.additionalCapital.push({date,amount:amt});
+      const linkId = uid();
+      inv.additionalCapital.push({id:linkId,date,amount:amt});
       // money moves from the chosen account into the "Investments" account (neutral transfer, not an expense)
-      if(accId) applyTransaction({type:'transfer', amount:amt, accountId:accId, toAccountId:invHoldAccount(inv).id, invId:inv.id, invKind:'fund', date, time:nowTime(), note:'Added capital to '+inv.name}, true);
+      if(accId) applyTransaction({type:'transfer', amount:amt, accountId:accId, toAccountId:invHoldAccount(inv).id, invId:inv.id, linkId, invKind:'fund', date, time:nowTime(), note:'Added capital to '+inv.name}, true);
     }
     else {
       const capLeft = investNetCapital(inv);   // capital still invested, measured BEFORE this withdrawal
-      inv.partialWithdrawals.push({date,amount:amt});
+      const linkId = uid();
+      inv.partialWithdrawals.push({id:linkId,date,amount:amt});
       const reinvest = document.getElementById('asReinvest') && document.getElementById('asReinvest').checked;
       if(reinvest){ inv.reinvestments.push({date,amount:amt}); inv.status='reinvested'; }
       else if(accId){
         const principal = Math.max(0, Math.min(amt, capLeft)), gain = amt - capLeft;   // capital back = neutral transfer, only the excess is income
-        if(principal>0) applyTransaction({type:'transfer', amount:principal, accountId:invHoldAccount(inv).id, toAccountId:accId, invId:inv.id, invKind:'return', date, time:nowTime(), note:'Capital returned: '+inv.name}, true);
-        if(gain>0) applyTransaction({type:'income', amount:gain, accountId:accId, category:'Investment Profit', invId:inv.id, invKind:'profit', date, note:'Profit from withdrawal: '+inv.name}, true);
+        if(principal>0) applyTransaction({type:'transfer', amount:principal, accountId:invHoldAccount(inv).id, toAccountId:accId, invId:inv.id, linkId, invKind:'return', date, time:nowTime(), note:'Capital returned: '+inv.name}, true);
+        if(gain>0) applyTransaction({type:'income', amount:gain, accountId:accId, category:'Investment Profit', invId:inv.id, linkId, invKind:'profit', date, note:'Profit from withdrawal: '+inv.name}, true);
       }
     }
     persist(); closeSheet(); render(); toast("Updated");
@@ -6949,7 +7217,32 @@ function txfsCategoryGridHtml(){
       <span class="ic">${catIcon(c)}</span>
       <span>${escapeHtml(c)}</span>
     </button>
-  `).join('')}</div>`;
+  `).join('')}
+    <button type="button" class="c" onclick="txfsNewCatForm()" style="--h:150"><span class="ic">➕</span><span>Add new</span></button>
+    <button type="button" onclick="txfsManageCats()" style="grid-column:1/-1;background:none;border:none;color:inherit;text-decoration:underline;padding:10px;">🗂 Manage categories in More</button></div>`;
+}
+function txfsNewCatForm(){
+  const type=txfsState.type, box=document.getElementById('txfsMid');
+  box.innerHTML=`<div style="padding:12px;overflow-y:auto;">
+    <div class="row2"><input id="txfsCatIcon" maxlength="8" placeholder="🔹" style="width:52px;flex:none;text-align:center;padding:11px 6px;border:1px solid var(--line);border-radius:10px;">
+    <input id="txfsCatName" placeholder="New category name" style="flex:1;padding:11px 12px;border:1px solid var(--line);border-radius:10px;"></div>
+    <div class="chip-row" style="margin-top:8px;">${catIconPalette(type).map(e=>`<span class="chip" onclick="document.getElementById('txfsCatIcon').value=this.textContent">${e}</span>`).join('')}</div>
+    <button class="btn" id="txfsCatAdd" style="margin-top:12px;">+ Add category</button>
+    <button class="btn secondary" id="txfsCatCancel" style="margin-top:8px;">Cancel</button></div>`;
+  document.getElementById('txfsCatCancel').onclick=()=>renderTxfs();
+  document.getElementById('txfsCatAdd').onclick=()=>{
+    const name=document.getElementById('txfsCatName').value.trim();
+    if(!name){ toast('Enter a category name'); return; }
+    if(!addCustomCategory(type,name,document.getElementById('txfsCatIcon').value)) return;
+    txfsState.suggestedCat=name; renderTxfs(); toast('Category added. Tap it to save.');
+  };
+}
+function txfsManageCats(){
+  const type=txfsState.type;
+  if(!confirm('Close this unsaved entry and open Categories?')) return;
+  closeTxFullScreen();
+  currentView='more'; settingsOpen.categories=true; catPanelOpen[type]=true; render();
+  setTimeout(()=>document.querySelector(`[data-caccordion="${type}"]`)?.scrollIntoView({block:'start'}),50);
 }
 function renderTxfs(){
   const root = document.getElementById('txfsRoot');
@@ -7190,7 +7483,7 @@ function wireTxfs(){
     ['pointerup','pointerleave','pointercancel'].forEach(ev=> pad.addEventListener(ev, unhit));
     document.getElementById('txfsChoose').onclick = ()=>{ if(s.type==='transfer') txfsSaveTransfer(); else { s.step='category'; renderTxfs(); } };
   } else {
-    document.querySelectorAll('.txfs-catgrid .c').forEach(b=>{ b.onclick = ()=>{ txfsBuzz(); txfsSaveWithCategory(b.dataset.cat); }; });
+    document.querySelectorAll('.txfs-catgrid .c[data-cat]').forEach(b=>{ b.onclick = ()=>{ txfsBuzz(); txfsSaveWithCategory(b.dataset.cat); }; });
   }
 }
 
@@ -9445,6 +9738,12 @@ function viewMyAcc(){
     .ma-mid{flex:1;min-width:0;overflow-wrap:anywhere;} .ma-mid b{display:block;font-weight:650;}
     .ma-mid i{display:block;height:4px;border-radius:4px;background:var(--line);margin-top:8px;overflow:hidden;} .ma-mid i span{display:block;height:100%;background:var(--c);}
     .ma-amt{text-align:right;font-weight:750;font-variant-numeric:tabular-nums;} .ma-amt small{display:block;font-weight:500;font-size:.7rem;color:var(--ink-soft);}
+    /* sizes match the ledger rows */
+    .ma-hero{padding:16px;border-radius:18px;} .ma-hero .t{font-size:1.55rem;} .ma-hero small{font-size:.72rem;}
+    .ma-row{gap:10px;padding:9px 12px;margin-top:8px;border-radius:14px;font-size:.85rem;}
+    .ma-ic{min-width:38px;min-height:38px;max-width:70px;border-radius:12px;font-size:1.1rem;}
+    .ma-mid b{font-size:.88rem;font-weight:600;} .ma-amt{font-size:.88rem;font-weight:600;} .ma-amt small{font-size:.68rem;}
+    .ma-mid i{margin-top:5px;height:3px;}
   </style>
   <div class="ma-hero">
     <small>My Accounts, total balance</small>
@@ -9650,7 +9949,7 @@ function binAdd(changes){ if(changes.length) binWrite([{id:uid(),at:Date.now(),c
 function binLabel(x){ const i=x.item; return [i.name||i.title||i.test||i.category||i.note||i.type||'', i.amount!=null&&i.amount!==''?maMoney(i.amount):(i.capital?maMoney(i.capital):''), i.date?fmtDMY(i.date):''].filter(Boolean).join(' · '); }
 function viewBin(){
   const l=binRead();
-  return `<h2 style="margin:0 2px 4px;font-size:1.3rem;">Recycle Bin</h2>
+  return `<style>.rbin{font-size:.85rem;} .rbin h2{font-size:1rem;} .rbin .home-small{font-size:.72rem;} .rbin .btn{font-size:.8rem;padding:8px;} .rbin .card{padding:9px 12px;border-radius:14px;} .rbin .card b{font-size:.88rem;font-weight:600;}</style><div class="rbin"><h2 style="margin:0 2px 4px;">Recycle Bin</h2>
   <div class="home-small" style="margin:0 2px 10px;">Replace brings back the old version. Delete removes it from the bin for good.</div>
   ${l.length?`<button class="btn secondary" style="color:var(--rust);" onclick="binClear()">Clear all (${l.length})</button>`:'<div class="empty"><div class="big">♻️</div>Recycle Bin is empty.</div>'}
   ${l.map(e=>`<div class="card" style="margin-top:8px;">
@@ -9658,7 +9957,7 @@ function viewBin(){
     ${e.changes.slice(0,5).map(x=>`<div style="margin-top:5px;overflow-wrap:anywhere;"><b>${x.act} ${BIN_NAMES[x.k]}</b><br>${escapeHtml(binLabel(x))}</div>`).join('')}
     ${e.changes.length>5?`<div class="home-small">+ ${e.changes.length-5} more</div>`:''}
     <div style="display:flex;gap:8px;margin-top:10px;"><button class="btn" style="flex:1;margin:0;" onclick="binReplace('${e.id}')">Replace</button><button class="btn secondary" style="flex:1;margin:0;color:var(--rust);" onclick="binDelete('${e.id}')">Delete</button></div>
-  </div>`).join('')}`;
+  </div>`).join('')}</div>`;
 }
 function binClear(){ if(!confirm('Clear everything in the Recycle Bin? This cannot be undone.')) return; binWrite([]); render(); }
 function binDelete(id){ if(!confirm('Delete this entry permanently?')) return; binWrite(binRead().filter(e=>e.id!==id)); render(); }
@@ -9983,6 +10282,7 @@ function checkDocAlerts(){
     const st=left<0?'over':left<=7?'week':'soon';
     if(alertOnce(`doc:${x.id}:${x.expiry}:${st}`,{title:left<0?'Document expired':'Document expiring',body:`${x.name} · ${left<0?'Expired':left+' days left'}`,kind:'recurring',nav:'more'})) n++;
   });
+  (DB.settings.calEvents||[]).forEach(x=>{ const left=daysBetween(todayStr(),x.date); if(left>=0&&left<=1 && alertOnce(`cal:${x.id}:${x.date}`,{title:'Reminder',body:`${x.title} · ${left?'tomorrow':'today'}`,kind:'recurring',nav:'dashboard'})) n++; });
   const age=fbAge();
   if((age===null||age>7) && alertOnce(`backup:${Math.floor(Date.now()/(7*864e5))}`,{title:'Back up to cloud',body:age===null?'No cloud backup yet':age+' days since last backup',kind:'recurring',nav:'more'})) n++;
   return n;
