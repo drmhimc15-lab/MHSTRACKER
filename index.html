@@ -2162,7 +2162,7 @@ window.mhsBridge = {
 
 function render(){
   if(currentView==="budget"){ currentView="more"; settingsOpen.budget = true; }   // Budget now lives in More → Budget
-  document.querySelectorAll('.navbtn').forEach(b=> b.classList.toggle('active', b.dataset.view===currentView || ((currentView==='bond'||currentView==='promo'||currentView==='exam'||currentView==='crypto'||currentView==='myacc'||currentView==='bin'||currentView==='accounts') && b.dataset.view==='more')));
+  document.querySelectorAll('.navbtn').forEach(b=> b.classList.toggle('active', b.dataset.view===currentView || ((currentView==='bond'||currentView==='promo'||currentView==='exam'||currentView==='crypto'||currentView==='myacc'||currentView==='since'||currentView==='bin'||currentView==='accounts') && b.dataset.view==='more')));
   try{ localStorage.setItem('mhs_last_view', currentView); localStorage.setItem('mhs_last_cctab', ccTab); }catch(e){}   // a refresh returns to this same page
   // StockMaster lives in its own iframe (kept alive between tab switches so nothing is lost)
   document.getElementById('app').classList.toggle('biz', currentView==='biz');
@@ -2173,7 +2173,7 @@ function render(){
   document.getElementById('app').classList.toggle('cry', currentView==='crypto');
   document.getElementById('app').classList.toggle('hlt', currentView==='health');
   document.getElementById('app').classList.toggle('nohdr', currentView!=='dashboard' && currentView!=='transactions');
-  const _fw=document.querySelector('.fab-wrap'); if(_fw) _fw.style.display = ['dashboard','accounts','more','myacc'].includes(currentView) ? 'none' : '';   // no +/− on Home, Accounts, More on Home and Ledger (Ledger unchanged)
+  const _fw=document.querySelector('.fab-wrap'); if(_fw) _fw.style.display = ['dashboard','accounts','more','myacc','since'].includes(currentView) ? 'none' : '';   // no +/− on Home, Accounts, More on Home and Ledger (Ledger unchanged)
   setTimeout(()=>window.placeUndo&&placeUndo(),0);
   if(window.__pv!==currentView){ if(currentView==='invest') Object.keys(investSecOpen).forEach(k=>delete investSecOpen[k]); window.__pv=currentView; const _c=document.getElementById('content'); if(_c){ _c.classList.remove('vin'); void _c.offsetWidth; _c.classList.add('vin'); } }
   const _ub=document.getElementById('undoBar'); if(_ub) _ub.style.visibility = ['stocks','bond','promo','exam','crypto','health','biz'].includes(currentView) ? 'hidden' : '';
@@ -2193,6 +2193,7 @@ function render(){
   if(currentView==="cards") c.innerHTML = viewCards();
   if(currentView==="more") c.innerHTML = viewMore();
   if(currentView==="myacc") c.innerHTML = viewMyAcc();
+  if(currentView==="since") c.innerHTML = viewSince();
   if(currentView==="bin") c.innerHTML = viewBin();
   afterRender();
   scheduleAlertCheck();   // keeps the bell current after any change (new investment, recurring, budget, credit card…)
@@ -2359,6 +2360,141 @@ function uCalDoc(){ editDoc(); document.getElementById('dE').value=uCalSel; }
   document.addEventListener('touchstart',e=>{ on=e.touches.length===1&&!!e.target.closest('#uCalBox'); if(on){ x=e.touches[0].clientX; y=e.touches[0].clientY; } },{passive:true});
   document.addEventListener('touchend',e=>{ if(!on) return; on=false; const t=e.changedTouches[0], dx=t.clientX-x, dy=t.clientY-y; if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)*1.5) uCalShift(dx<0?1:-1); },{passive:true});
 })();
+function sinceParts(from,to){
+  const [y1,m1,d1]=from.split('-').map(Number), [y2,m2,d2]=to.split('-').map(Number);
+  let y=y2-y1, m=m2-m1, d=d2-d1;
+  if(d<0){ m--; d=d2+Math.max(0,new Date(y2,m2-1,0).getDate()-d1); }
+  if(m<0){ y--; m+=12; }
+  return [y&&y+'y', m&&m+'m', d+'d'].filter(Boolean).join(' ');
+}
+const SINCE_ICONS=['📌','🎂','💍','👶','🎓','🏥','💼','🏠','🚗','✈️','🕌','❤️','🩺','📚','🏆','💰','📱','💻','🏍️','🌱','🕊️','⚡','🧪','🎯','🤝','🛒','🔧','⭐'];
+const SINCE_HUES=[160,215,28,280,345,45];
+function openSince(){ currentView='since'; render(); }
+const SINCE_MODES=[['days','Days'],['ymd','Year · Month · Day'],['hours','Hours']];
+function sinceMode(m){ DB.settings.sinceMode=m; persist(); render(); }
+function sinceValue(date){
+  const mode=DB.settings.sinceMode||'days';
+  if(date>todayStr()){
+    const v=mode==='ymd'?`<span style="font-size:1.05rem;">${sinceParts(todayStr(),date)}</span>`:mode==='hours'?Math.ceil((new Date(date+'T00:00:00')-Date.now())/36e5).toLocaleString('en-IN'):daysBetween(todayStr(),date).toLocaleString('en-IN');
+    return v+`<small>${mode==='hours'?'hours ':mode==='days'?'days ':''}left</small>`;
+  }
+  if(mode==='ymd') return `<span style="font-size:1.05rem;">${sinceParts(date,todayStr())}</span>`;
+  if(mode==='hours') return Math.floor((Date.now()-new Date(date+'T00:00:00'))/36e5).toLocaleString('en-IN')+'<small>hours</small>';
+  return daysBetween(date,todayStr()).toLocaleString('en-IN')+'<small>days</small>';
+}
+function sinceParse(text){
+  const months='jan feb mar apr may jun jul aug sep oct nov dec'.split(' '), out=[], skipped=[];
+  text.split('\n').map(l=>l.trim()).filter(Boolean).forEach(line=>{
+    const m=line.match(/^(.*?)\s*(?:\.{2,}|…)[.…\s]*((?:19|20)\d\d)(.*)$/);
+    const title=m?m[1].trim():'';
+    if(!title||/^\d+$/.test(title)){ skipped.push(line); return; }
+    const d=m[3].match(/(\d{1,2})\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*/i);
+    const date=d?`${m[2]}-${String(months.indexOf(d[2].toLowerCase())+1).padStart(2,'0')}-${d[1].padStart(2,'0')}`:`${m[2]}-01-01`;
+    out.push({title,date});
+  });
+  return {out,skipped};
+}
+function sinceImport(){
+  openSheet(`<h3>Paste a list</h3><p class="home-small">One event per line: Name....Year (day and month optional, e.g. 5 May). Without them, 1 January is used.</p><div class="field"><textarea id="siT" rows="12"></textarea></div><button class="btn" id="siB">Add all</button>`);
+  document.getElementById('siB').onclick=()=>{
+    const {out,skipped}=sinceParse(document.getElementById('siT').value), list=[...(DB.settings.sinceEvents||[])];
+    let n=0; out.forEach(x=>{ if(!list.some(e=>e.title===x.title&&e.date===x.date)){ list.push({id:uid(),...x,icon:'📌',logo:''}); n++; } });
+    sinceSave(list); toast(n+' added'+(skipped.length?', '+skipped.length+' skipped':''));
+  };
+}
+/* newest first until the order is changed by hand */
+function sinceList(){ const l=[...(DB.settings.sinceEvents||[])]; return DB.settings.sinceManual?l:l.sort((a,b)=>b.date.localeCompare(a.date)); }
+/* press and hold a card, then drag it: the card follows the finger and the others slide aside.
+   Nothing is moved in the page or redrawn until the finger lifts, so there is no flicker. */
+(function(){
+  let card=null, timer=null, drag=false, x0=0, y0=0, items=[], mids=[], from=0, to=0, step=0, base=0, frame=0, lastY=0;
+  const reset=()=>{ clearTimeout(timer); cancelAnimationFrame(frame); frame=0;
+    items.forEach(c=>{ c.style.transition='none'; c.style.transform=''; c.classList.remove('sn-drag'); }); items=[]; card=null; drag=false; };
+  const paint=()=>{
+    frame=0; if(!drag) return;
+    const dy=lastY-y0+(base-card.parentNode.getBoundingClientRect().top), mid=mids[from]+dy;
+    card.style.transform=`translate3d(0,${dy}px,0) scale(1.03)`;
+    to=mids.filter((m,i)=>i!==from && m<mid).length;
+    items.forEach((c,i)=>{ if(i===from) return; const s=(i>from&&i<=to)?-step:(i<from&&i>=to)?step:0; c.style.transform=s?`translate3d(0,${s}px,0)`:''; });
+  };
+  const start=()=>{
+    drag=true; items=[...card.parentNode.querySelectorAll('.sn-card')]; from=to=items.indexOf(card);
+    const r=items.map(c=>c.getBoundingClientRect()); mids=r.map(b=>b.top+b.height/2);
+    step=r[from].height+(parseFloat(getComputedStyle(card).marginTop)||0); base=card.parentNode.getBoundingClientRect().top;
+    items.forEach(c=>c.style.transition=c===card?'box-shadow .15s':'transform .18s ease');
+    card.classList.add('sn-drag'); lastY=y0; paint(); navigator.vibrate?.(30);
+  };
+  document.addEventListener('touchstart',e=>{
+    reset(); if(e.touches.length!==1 || e.target.closest('button')) return;
+    card=e.target.closest('.sn-card'); if(!card) return;
+    x0=e.touches[0].clientX; y0=e.touches[0].clientY; timer=setTimeout(start,300);
+  },{passive:true});
+  document.addEventListener('touchmove',e=>{
+    if(!card) return; const t=e.touches[0];
+    if(!drag){ if(Math.hypot(t.clientX-x0,t.clientY-y0)>10) reset(); return; }
+    e.preventDefault(); lastY=t.clientY;
+    if(t.clientY<90) document.scrollingElement.scrollBy(0,-10); else if(t.clientY>innerHeight-110) document.scrollingElement.scrollBy(0,10);
+    if(!frame) frame=requestAnimationFrame(paint);
+  },{passive:false});
+  const end=()=>{
+    if(drag){
+      cancelAnimationFrame(frame); paint();
+      if(to!==from){
+        const moved=card, rest=items.filter(c=>c!==moved), p=moved.parentNode;
+        p.insertBefore(moved, rest[to] || rest[rest.length-1].nextSibling);
+        const all=DB.settings.sinceEvents||[], ids=[...p.querySelectorAll('.sn-card')].map(c=>c.dataset.sid);
+        DB.settings.sinceEvents=ids.map(id=>all.find(x=>x.id===id)); DB.settings.sinceManual=true; persist();
+        const row=document.querySelector('.sn-chips'); if(row && !row.querySelector('.sn-reset')) row.insertAdjacentHTML('beforeend','<span class="chip sn-reset" style="cursor:pointer;" onclick="sinceByDate()">↺ Date order</span>');
+      }
+    }
+    reset();
+  };
+  document.addEventListener('touchend',end); document.addEventListener('touchcancel',end);
+  document.addEventListener('contextmenu',e=>{ if(e.target.closest('.sn-card')) e.preventDefault(); });
+})();
+function sinceByDate(){ DB.settings.sinceManual=false; persist(); render(); }
+function viewSince(){
+  const list=sinceList();
+  return `<style>.sn-card{display:flex;gap:12px;align-items:center;padding:12px;margin-top:10px;border-radius:16px;border:1px solid hsl(var(--h) 45% 50% / .35);background:linear-gradient(135deg,hsl(var(--h) 60% 50% / .18),hsl(var(--h) 60% 50% / .05));}
+  .sn-logo{width:46px;height:46px;flex:none;border-radius:13px;background:hsl(var(--h) 55% 45% / .2);display:flex;align-items:center;justify-content:center;font-size:1.4rem;overflow:hidden;} .sn-logo img{width:100%;height:100%;object-fit:cover;}
+  .sn-mid{flex:1;min-width:0;} .sn-mid b{font-size:.88rem;font-weight:600;overflow-wrap:anywhere;} .sn-mid div{font-size:.72rem;opacity:.7;}
+  .sn-num{text-align:right;font-size:1.3rem;font-weight:800;line-height:1.1;color:hsl(var(--h) 60% 38%);} .sn-num small{display:block;font-size:.65rem;font-weight:600;}
+  .sn-card{position:relative;animation:none!important;-webkit-tap-highlight-color:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;} .sn-drag{z-index:5;will-change:transform;box-shadow:0 10px 24px rgba(0,0,0,.25);} .sn-more{border:none;background:none;color:inherit;font-size:1.3rem;padding:4px 6px;}</style>
+  <div style="display:flex;justify-content:space-between;align-items:center;"><button class="btn secondary" style="width:auto;margin:0;" onclick="currentView='more';render();">‹ Back</button><b>⏳ Days Since</b><button class="btn secondary" style="width:auto;margin:0;" onclick="sinceImport()">📋 Paste</button><button class="btn" style="width:auto;margin:0;" onclick="editSince()">+ Add</button></div>
+  <div class="chip-row sn-chips" style="margin-top:10px;">${SINCE_MODES.map(([k,n])=>`<span class="chip" style="cursor:pointer;${(DB.settings.sinceMode||'days')===k?'background:#1f7a5c;color:#fff;':''}" onclick="sinceMode('${k}')">${n}</span>`).join('')}${DB.settings.sinceManual?'<span class="chip sn-reset" style="cursor:pointer;" onclick="sinceByDate()">↺ Date order</span>':''}</div>
+  ${list.map((x,i)=>`<div class="sn-card" data-sid="${x.id}" style="--h:${SINCE_HUES[i%6]}"><div class="sn-logo">${x.logo?`<img src="${escapeHtml(x.logo)}" alt="">`:escapeHtml(x.icon||'📌')}</div>
+    <div class="sn-mid"><b>${escapeHtml(x.title)}</b><div>${fmtDMY(x.date)}</div></div>
+    <div class="sn-num">${sinceValue(x.date)}</div><button class="sn-more" aria-label="More" onclick="sinceMenu('${x.id}')">⋮</button></div>`).join('')||'<div class="empty">No events yet. Tap + Add.</div>'}`;
+}
+function sinceSave(list){ DB.settings.sinceEvents=list; persist(); closeSheet(); render(); }   // persist() also starts the automatic cloud backup
+function sinceDelete(id){ if(confirm('Delete this event?')) sinceSave((DB.settings.sinceEvents||[]).filter(x=>x.id!==id)); }
+function sinceMenu(id){
+  openSheet(`<h3>Options</h3><button class="btn" onclick="editSince('${id}')">✏️ Edit, logo or icon</button><button class="btn secondary" style="margin-top:8px;color:var(--rust);" onclick="sinceDelete('${id}')">🗑 Delete</button>`);
+}
+function editSince(id){
+  const list=DB.settings.sinceEvents||[], old=list.find(x=>x.id===id);
+  let icon=old&&old.icon||'📌', logo=old&&old.logo||'';
+  openSheet(`<h3>${old?'Edit':'Add'} Past Event</h3><div class="field"><label>Event name</label><input id="seT" value="${escapeHtml(old&&old.title||'')}"></div><div class="field"><label>Event date</label><input id="seD" type="date" value="${old?old.date:''}"></div>
+  <div class="field"><label>Icon (or type any emoji)</label><input id="seI" maxlength="8" value="${escapeHtml(icon)}"><div class="chip-row" style="margin-top:6px;">${SINCE_ICONS.map(e=>`<span class="chip" data-si="${e}">${e}</span>`).join('')}</div></div>
+  <div class="field"><label>Logo image (optional, replaces the icon)</label><input id="seL" type="file" accept="image/*"><img id="seP" alt="" style="max-height:56px;border-radius:10px;"><button type="button" class="btn secondary" id="seR">Remove logo</button></div>
+  <button class="btn" id="seS">Save</button>`);
+  const g=i=>document.getElementById(i);
+  const show=()=>{ g('seP').src=logo; g('seP').style.display=g('seR').style.display=logo?'block':'none'; }; show();
+  document.querySelectorAll('[data-si]').forEach(c=>c.onclick=()=>{ g('seI').value=c.dataset.si; });
+  g('seR').onclick=()=>{ logo=''; g('seL').value=''; show(); };
+  g('seL').onchange=e=>{
+    const f=e.target.files[0]; if(!f) return; const u=URL.createObjectURL(f), im=new Image();
+    im.onload=()=>{ const c=document.createElement('canvas'), n=Math.min(im.width,im.height); c.width=c.height=128;   // small square keeps storage and backup light
+      c.getContext('2d').drawImage(im,(im.width-n)/2,(im.height-n)/2,n,n,0,0,128,128); logo=c.toDataURL('image/png'); URL.revokeObjectURL(u); show(); };
+    im.onerror=()=>toast('Could not read the image'); im.src=u;
+  };
+  g('seS').onclick=()=>{
+    const title=g('seT').value.trim(), date=g('seD').value;
+    if(!title||!date){ toast('Enter event name and date'); return; }
+    const it={id:old?old.id:uid(),title,date,icon:g('seI').value.trim()||'📌',logo};
+    sinceSave(old?list.map(x=>x.id===id?it:x):[...list,it]);
+  };
+}
 function viewDashboard(){
   const sr = savingsRate();
   const score = healthScore();
@@ -5411,9 +5547,11 @@ function ccStatusBadge(a){
   const st=ccm(a).status; if(st==='Active') return '';
   return `<span class="cc-badge bad">${st}</span>`;
 }
+function ccHex(a){ const c=(a.cc||{}).color; return /^#[0-9a-f]{6}$/i.test(c||'')?c:''; }
+function ccInk(h){ const n=parseInt(h.slice(1),16); return (n>>16)*.299+((n>>8)&255)*.587+(n&255)*.114>150?'#14211b':'#fff'; }
 function ccCardVisual(a){
   const m=ccm(a);
-  return `<div class="cc-card" style="background:linear-gradient(135deg,#1F5C4A,#10211B 95%)">
+  return `<div class="cc-card" style="background:${ccHex(a)||'linear-gradient(135deg,#1F5C4A,#10211B 95%)'};color:${ccHex(a)?ccInk(ccHex(a)):'#fff'}">
     <div class="cc-top"><span>${escapeHtml(m.bank||'Credit card')}</span><b>${escapeHtml(m.network)}</b></div>
     <div class="cc-num">•••• •••• •••• ${escapeHtml(m.last4||'••••')}</div>
     <div class="cc-bot"><div><i>Outstanding</i><b class="mono">${ccH(ccOwed(a))}</b></div><div><i>Available</i><b class="mono">${ccH(ccAvail(a))}</b></div></div>
@@ -5557,12 +5695,19 @@ function ccOverview(){
 
 /* ---------- My Cards ---------- */
 function ccMyCards(){
-  const cs=ccCards();
+  const ord=DB.settings.ccOrder||[], rank=a=>{ const i=ord.indexOf(a.id); return i<0?1e9:i; };
+  const cs=ccCards().sort((x,y)=>rank(x)-rank(y)), t=ccTotals();
   if(!cs.length) return ccEmpty();
   return `<div class="section-title">My Cards <a href="#" data-cc="addcard">+ Add card</a></div>
+  <div class="ccw">
+    <div class="ccw-list">${cs.map((a,i)=>`<button type="button" class="ccw-tab ${ccOpen===a.id?'on':''}" data-ccw="${a.id}" aria-expanded="${ccOpen===a.id}" style="--c:${ccHex(a)||CCW_COL[i%CCW_COL.length][0]};--t:${ccHex(a)?ccInk(ccHex(a)):CCW_COL[i%CCW_COL.length][1]}" onclick="ccwToggle(this)">
+      <span>${escapeHtml(accIcon(a))} ${escapeHtml(ccName(a))}</span><b class="mono">${ccH(ccOwed(a))}</b></button>`).join('')}</div>
+    <div class="ccw-pocket"><small>Total outstanding</small><div class="mono">${ccH(t.owed)}</div><small>✦ Available ${ccH(t.avail)}</small></div>
+  </div>
+  <div class="home-small" style="padding:0 4px 10px;">Tap a card for details. Press and hold, then drag up or down to reorder.</div>
   ${cs.map(a=>{
     const m=ccm(a), s=ccStatement(a);
-    return `<div style="margin-bottom:16px;">
+    return `<div class="ccw-det" data-det="${a.id}" style="margin-bottom:16px;" ${ccOpen===a.id?'':'hidden'}>
       ${ccCardVisual(a)}
       <div class="card" style="margin-top:-6px;border-top-left-radius:0;border-top-right-radius:0;">
         <div class="cc-kv"><span>Credit limit</span><b class="mono">${m.limit?ccH(m.limit):'—'}</b></div>
@@ -5581,6 +5726,60 @@ function ccMyCards(){
   }).join('')}
   <div class="home-small" style="padding:0 4px;">Any account with type “Credit Card” in Settings → Accounts shows up here automatically.</div>`;
 }
+/* ---------- wallet stack: tap for details, hold and drag to reorder ---------- */
+const CCW_COL=[['#D4E619','#17281d'],['#1E88F5','#fff'],['#F27A3D','#2b1405'],['#8E5BD9','#fff'],['#14B8A6','#052a26'],['#E5487D','#fff']];
+var ccOpen=null, ccwBlock=0;
+function ccwToggle(el){
+  if(Date.now()<ccwBlock) return;
+  ccOpen=ccOpen===el.dataset.ccw?null:el.dataset.ccw;
+  document.querySelectorAll('.ccw-tab').forEach(b=>{ const on=b.dataset.ccw===ccOpen; b.classList.toggle('on',on); b.setAttribute('aria-expanded',on); });
+  document.querySelectorAll('.ccw-det').forEach(d=>d.hidden=d.dataset.det!==ccOpen);
+  const d=document.querySelector('.ccw-det:not([hidden])'); if(d) d.scrollIntoView({behavior:'smooth',block:'nearest'});
+}
+document.head.insertAdjacentHTML('beforeend',`<style>
+.ccw{background:linear-gradient(160deg,#123f30,#0b2019);border-radius:22px;padding:10px;margin-bottom:8px;}
+.ccw-tab{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;width:100%;height:58px;margin:0 0 -10px;padding:13px 16px;border:0;border-radius:16px 16px 0 0;background:var(--c);color:var(--t);font-family:inherit;font-size:.85rem;font-weight:600;text-align:left;position:relative;box-shadow:0 -3px 8px rgba(0,0,0,.22);touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;}
+.ccw-tab span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+.ccw-tab.on{box-shadow:inset 0 0 0 2px #fff;}
+.ccw-tab.drag{box-shadow:0 12px 24px rgba(0,0,0,.45);scale:1.03;}
+.ccw-pocket{position:relative;z-index:2;border-radius:16px;padding:18px 16px;color:#fff;background:repeating-linear-gradient(115deg,#2f7a52 0 2px,#27694a 2px 5px);outline:1.5px dashed rgba(255,255,255,.45);outline-offset:-6px;box-shadow:0 -6px 14px rgba(0,0,0,.3);}
+.ccw-pocket div{font-size:2rem;font-weight:700;margin:2px 0 6px;overflow-wrap:anywhere;}
+</style>`);
+(function(){
+  let el=null,list,items,timer,drag=false,y0,x0,from,to,step;
+  const reset=()=>{ clearTimeout(timer); if(items) items.forEach(c=>{ c.style.transform=c.style.transition=c.style.zIndex=''; c.classList.remove('drag'); }); el=items=null; drag=false; };
+  document.addEventListener('touchstart',e=>{
+    reset(); if(e.touches.length!==1) return;
+    el=e.target.closest('.ccw-tab'); if(!el) return;
+    x0=e.touches[0].clientX; y0=e.touches[0].clientY;
+    timer=setTimeout(()=>{
+      list=el.parentNode; items=[...list.children]; from=to=items.indexOf(el);
+      step=items.length>1?items[1].offsetTop-items[0].offsetTop:el.offsetHeight;
+      drag=true; el.classList.add('drag'); el.style.zIndex=9; items.forEach(c=>{ if(c!==el) c.style.transition='transform .18s'; });
+      navigator.vibrate?.(30);
+    },250);
+  },{passive:true});
+  document.addEventListener('touchmove',e=>{
+    if(!el) return; const t=e.touches[0];
+    if(!drag){ if(Math.hypot(t.clientX-x0,t.clientY-y0)>10) reset(); return; }
+    e.preventDefault();
+    const dy=Math.max(-from*step,Math.min((items.length-1-from)*step,t.clientY-y0));
+    to=Math.round(from+dy/step); el.style.transform=`translateY(${dy}px)`;
+    items.forEach((c,i)=>{ if(c===el) return; const m=from<to&&i>from&&i<=to?-step:to<from&&i>=to&&i<from?step:0; c.style.transform=m?`translateY(${m}px)`:''; });
+  },{passive:false});
+  const end=()=>{
+    if(drag){
+      ccwBlock=Date.now()+400;
+      if(to!==from){
+        const ids=items.map(c=>c.dataset.ccw); ids.splice(to,0,ids.splice(from,1)[0]);
+        DB.settings.ccOrder=ids; persist(); reset(); render(); return;
+      }
+    }
+    reset();
+  };
+  document.addEventListener('touchend',end); document.addEventListener('touchcancel',end);
+  document.addEventListener('contextmenu',e=>{ if(e.target.closest('.ccw-tab')) e.preventDefault(); });
+})();
 function ccNextAnniv(iso){
   if(!iso) return '';
   const today=todayStr(), [y,m,d]=iso.split('-').map(Number);
@@ -5605,6 +5804,10 @@ function ccCardSheet(id){
     <div class="field"><label>Logo</label>
       <div class="acc-logos" id="ccLogos">${ACC_LOGOS.map(l=>`<button type="button" data-l="${l}" class="${l===icon?'on':''}">${l}</button>`).join('')}</div>
       <input id="ccIcon" maxlength="4" placeholder="or type any emoji" value="${escapeHtml(icon)}" style="margin-top:8px;">
+    </div>
+    <div class="field"><label>Card colour</label>
+      <div class="acc-colors" id="ccColors" style="flex-wrap:wrap;">${CCW_COL.map(([c])=>`<button type="button" data-c="${c}" style="background:${c}" aria-label="Colour ${c}"></button>`).join('')}${['#1F5C4A','#111827','#B91C1C','#C9A227'].map(c=>`<button type="button" data-c="${c}" style="background:${c}" aria-label="Colour ${c}"></button>`).join('')}</div>
+      <div style="display:flex;gap:8px;align-items:center;"><input id="ccfColor" type="color" value="${(a&&ccHex(a))||'#1F5C4A'}" style="width:56px;height:36px;padding:2px;" aria-label="Custom colour"><span class="home-small" style="flex:1;">Custom colour</span><button type="button" class="chip" id="ccfColorAuto">Default</button></div>
     </div>
     <div class="row2">
       <div class="field"><label>Card name</label><input id="ccfName" placeholder="e.g. Platinum" value="${a?escapeHtml(a.name):''}"></div>
@@ -5656,6 +5859,16 @@ function ccCardSheet(id){
   const ccSetLogo=(l)=>{ icon=l; ccIconEl.value=l; document.getElementById('ccBannerIc').textContent=l; document.querySelectorAll('#ccLogos button').forEach(x=>x.classList.toggle('on',x.dataset.l===l)); };
   document.querySelectorAll('#ccLogos button').forEach(btn=> btn.onclick=()=>ccSetLogo(btn.dataset.l));
   ccIconEl.oninput=()=>{ icon=ccIconEl.value.trim(); document.getElementById('ccBannerIc').textContent=icon; document.querySelectorAll('#ccLogos button').forEach(x=>x.classList.toggle('on',x.dataset.l===icon)); };
+  let color=(a&&ccHex(a))||'';
+  const paintColor=()=>{
+    banner.style.background=color||'var(--ledger)'; banner.style.color=color?ccInk(color):'';
+    document.querySelectorAll('#ccColors button').forEach(x=>x.classList.toggle('on',x.dataset.c.toLowerCase()===color.toLowerCase()));
+  };
+  const colorEl=document.getElementById('ccfColor');
+  document.querySelectorAll('#ccColors button').forEach(x=> x.onclick=()=>{ color=colorEl.value=x.dataset.c; color=x.dataset.c; paintColor(); });
+  colorEl.oninput=()=>{ color=colorEl.value; paintColor(); };
+  document.getElementById('ccfColorAuto').onclick=()=>{ color=''; paintColor(); };
+  paintColor();
   const num=id=>{ const v=parseFloat(document.getElementById(id).value); return isNaN(v)?0:v; };
   document.getElementById('ccfSave').onclick=()=>{
     const name=nameEl.value.trim();
@@ -5663,6 +5876,7 @@ function ccCardSheet(id){
     if(DB.accounts.some(x=>x.id!==(a&&a.id) && x.name.trim().toLowerCase()===name.toLowerCase())){ toast('An account with this name already exists'); return; }
     const stmtDay=Math.min(31,Math.max(1,Math.round(num('ccfStmt'))||1)), dueDay=Math.min(31,Math.max(1,Math.round(num('ccfDue'))||15));
     const cc={
+      color,
       bank:document.getElementById('ccfBank').value.trim(), network:document.getElementById('ccfNet').value,
       last4:document.getElementById('ccfLast4').value.replace(/\D/g,'').slice(0,4),
       limit:Math.max(0,num('ccfLimit')), stmtDay, dueDay,
@@ -6985,6 +7199,7 @@ function viewMoreBase(){
     <button class="sec-acc-hd" data-openpromo="1"><span>Promo &amp; Gain Calculator</span><span class="chev">›</span></button>
     <button class="sec-acc-hd" data-openbond="1"><span>Prize Bond Matcher</span><span class="chev">›</span></button>
     <button class="sec-acc-hd" data-openexam="1"><span>📝 Exam App</span><span class="chev">›</span></button>
+    <button class="sec-acc-hd" onclick="openSince()"><span>⏳ Days Since</span><span class="chev">›</span></button>
     <button class="sec-acc-hd" onclick="openDocs()"><span>📄 Document Expiry</span><span class="chev">›</span></button>
     <button class="sec-acc-hd" onclick="openVaultSheet()"><span>🔐 My Vault</span><span class="chev">›</span></button>
     <button class="sec-acc-hd" onclick="openLpgSheet()"><span>🔥 LPG Price</span><span class="chev">›</span></button>
@@ -9723,6 +9938,18 @@ DB.investments.forEach(normalizeInvest);
 // A free-form list: any account name, its own amount, any emoji/icon (typed or tapped, as many as you like). Total is summed automatically.
 const MA_EMOJI = "💰 💵 💴 💶 💷 🪙 💳 🏦 🏧 👛 👜 💼 🧾 📱 💻 🏠 🏡 🚗 🛵 🚌 ✈️ ⛽ 🛒 🛍️ 🍔 🍕 ☕ 🥦 🎓 📚 🏥 💊 🎁 🎉 🎮 🎬 🎧 📈 📉 📊 💎 🏪 🏭 🌾 🐄 🐓 🕌 🕋 ❤️ ⭐ 🔒 👪 👶 🧰 🛠️ 💡 🔌 💧 📞 🌐 🛡️ 🎯 🏆 ✅ ⚠️ 🔥 🌙 ☀️ 🌴 🇧🇩".split(' ');
 function maMoney(n){ return (DB.settings.currency||'৳') + (Number(n)||0).toLocaleString('en-IN',{maximumFractionDigits:2}); }
+const maSel=new Set();
+function maSelIds(){ return DB.wallets.filter(a=>maSel.has(a.id)); }
+function maSelHtml(){
+  const l=maSelIds(), sum=l.reduce((t,a)=>t+(Number(a.amount)||0),0);
+  return `<div style="min-width:0;"><small>Selected ${l.length} account${l.length===1?'':'s'}, total</small><b class="mono">${maMoney(sum)}</b></div><button type="button" onclick="maClear()">Clear</button>`;
+}
+function maPaint(){
+  document.querySelectorAll('[data-ma]').forEach(r=>{ const on=maSel.has(r.dataset.ma); r.classList.toggle('sel',on); r.setAttribute('aria-pressed',on); });
+  const box=document.getElementById('maSelBox'); if(box){ box.hidden=!maSelIds().length; box.innerHTML=maSelHtml(); }
+}
+function maSelToggle(el){ const id=el.dataset.ma; if(!maSel.delete(id)) maSel.add(id); maPaint(); }
+function maClear(){ maSel.clear(); maPaint(); }
 function viewMyAcc(){
   const w=DB.wallets, total=w.reduce((t,a)=>t+(Number(a.amount)||0),0);
   const plus=w.reduce((t,a)=>t+Math.max(0,Number(a.amount)||0),0), at=localStorage.getItem('mhs_walletsAt');
@@ -9744,6 +9971,11 @@ function viewMyAcc(){
     .ma-ic{min-width:38px;min-height:38px;max-width:70px;border-radius:12px;font-size:1.1rem;}
     .ma-mid b{font-size:.88rem;font-weight:600;} .ma-amt{font-size:.88rem;font-weight:600;} .ma-amt small{font-size:.68rem;}
     .ma-mid i{margin-top:5px;height:3px;}
+    .ma-line{display:flex;gap:6px;align-items:stretch;margin-top:8px;} .ma-line .ma-row{margin-top:0;flex:1;min-width:0;}
+    .ma-row.sel{border-color:var(--ledger);box-shadow:0 0 0 2px var(--ledger);background:color-mix(in srgb,var(--ledger) 12%,var(--surface));}
+    .ma-edit{flex:none;width:38px;border:1px solid var(--line);border-radius:14px;background:var(--surface);color:var(--ink-soft);font-size:1rem;}
+    .ma-sel{position:sticky;bottom:calc(84px + env(safe-area-inset-bottom,0px));z-index:6;display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:12px;padding:12px 14px;border-radius:16px;color:#fff;background:var(--ledger-dark);box-shadow:0 10px 24px rgba(0,0,0,.3);}
+    .ma-sel[hidden]{display:none;} .ma-sel b{display:block;font-size:1.3rem;overflow-wrap:anywhere;} .ma-sel button{border:1px solid rgba(255,255,255,.5);background:none;color:#fff;border-radius:20px;padding:7px 14px;font:inherit;font-size:.8rem;}
   </style>
   <div class="ma-hero">
     <small>My Accounts, total balance</small>
@@ -9751,11 +9983,12 @@ function viewMyAcc(){
     <small>${w.length} account${w.length===1?'':'s'}${at?' · Updated '+fmtDMYTime(at):''}</small>
     ${plus?`<div class="ma-bar">${w.map((a,i)=>pct(a)?`<span style="flex:${pct(a)};background:${col(i)};box-shadow:inset 0 0 0 1px rgba(255,255,255,.5);"></span>`:'').join('')}</div>`:''}
   </div>
-  ${w.map((a,i)=>`<button class="ma-row" style="--c:${col(i)};" onclick="maEdit('${a.id}')">
+  ${w.map((a,i)=>`<div class="ma-line"><button type="button" class="ma-row ${maSel.has(a.id)?'sel':''}" style="--c:${col(i)};" data-ma="${a.id}" aria-pressed="${maSel.has(a.id)}" onclick="maSelToggle(this)">
     <span class="ma-ic">${escapeHtml(a.icon)||'💰'}</span>
     <span class="ma-mid"><b>${escapeHtml(a.name)||'Untitled'}</b><i><span style="width:${pct(a)}%;"></span></i></span>
     <span class="ma-amt" style="${(Number(a.amount)||0)<0?'color:var(--rust);':''}">${maMoney(a.amount)}<small>${Math.round(pct(a))}%</small></span>
-  </button>`).join('')}
+  </button><button type="button" class="ma-edit" onclick="maEdit('${a.id}')" aria-label="Edit account">✎</button></div>`).join('')}
+  <div id="maSelBox" class="ma-sel" aria-live="polite" ${maSelIds().length?'':'hidden'}>${maSelHtml()}</div>
   ${w.length?'':'<div class="empty"><div class="big">👛</div>No accounts yet. Add your first one.</div>'}
   <button class="btn" style="margin-top:16px;border-radius:16px;padding:14px;" onclick="maEdit()">+ Add account</button>
   ${w.length>1?'<button class="btn secondary" style="margin-top:10px;border-radius:16px;" onclick="maReorder()">≡ Reorder accounts</button>':''}`;
@@ -10004,7 +10237,7 @@ function _sheetOpen(){ return document.getElementById('sheetBg').classList.conta
 function _periodOpen(){ const pr=document.getElementById('periodRoot'); return !!(pr && pr.firstElementChild); }
 function _depth(){
   let n = 0;
-  if(!NORMAL_VIEWS.includes(currentView)) n += currentView==='bond'||currentView==='promo'||currentView==='exam'||currentView==='crypto'||currentView==='myacc'||currentView==='bin'||currentView==='accounts' ? 2 : 1;
+  if(!NORMAL_VIEWS.includes(currentView)) n += currentView==='bond'||currentView==='promo'||currentView==='exam'||currentView==='crypto'||currentView==='myacc'||currentView==='since'||currentView==='bin'||currentView==='accounts' ? 2 : 1;
   if(typeof txfsState!=='undefined' && txfsState) n++;
   if(_periodOpen()) n += document.querySelector('#periodRoot #periodBreakBack') ? 2 : 1;
   if(_sheetOpen()) n++;
@@ -10020,7 +10253,7 @@ function backAction(){
   if(typeof txfsState!=='undefined' && txfsState){ closeTxFullScreen(); return; }
   if(_periodOpen()){ const b=document.querySelector('#periodRoot #periodBack, #periodRoot #periodBreakBack'); if(b) b.click(); else document.getElementById('periodRoot').innerHTML=''; return; }
   if(_sheetOpen()){ closeSheet(); return; }
-  if(!NORMAL_VIEWS.includes(currentView)){ currentView = (currentView==='bond'||currentView==='promo'||currentView==='exam'||currentView==='crypto'||currentView==='myacc'||currentView==='bin'||currentView==='accounts') ? 'more' : lastNormalView; render(); }
+  if(!NORMAL_VIEWS.includes(currentView)){ currentView = (currentView==='bond'||currentView==='promo'||currentView==='exam'||currentView==='crypto'||currentView==='myacc'||currentView==='since'||currentView==='bin'||currentView==='accounts') ? 'more' : lastNormalView; render(); }
 }
 window.addEventListener('popstate', ()=>{
   if(_skipPop){ _skipPop = false; syncGuard(); return; }
