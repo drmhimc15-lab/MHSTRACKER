@@ -3674,8 +3674,35 @@ function exportCalendar(kind){
   if(!_calPick.length){ toast('No reminders in this date range'); return; }
   openSheet(`<h3>Choose reminders</h3>
     <label style="display:flex;gap:10px;padding:8px 0;font-weight:700;"><input type="checkbox" checked style="width:auto;" onchange="document.querySelectorAll('.cal-ck').forEach(c=>c.checked=this.checked)">Select all (${_calPick.length})</label>
-    <div style="max-height:45vh;overflow-y:auto;">${_calPick.map((x,i)=>`<label style="display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--line);"><input type="checkbox" class="cal-ck" value="${i}" checked style="width:auto;margin-top:3px;"><span style="overflow-wrap:anywhere;">${escapeHtml(x.title)}<small style="display:block;color:var(--ink-soft);">${x.start?`Start ${fmtDMY(x.start)} → End ${fmtDMY(x.date)}`:fmtDMY(x.date)}</small></span></label>`).join('')}</div>
-    <button class="btn" style="margin-top:12px;" onclick="calDownload('${kind}')">📅 Add selected to calendar</button>`);
+    <div style="max-height:45vh;overflow-y:auto;">${_calPick.map((x,i)=>`<label style="display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--line);"><input type="checkbox" class="cal-ck" value="${i}" checked style="width:auto;margin-top:3px;"><span style="overflow-wrap:anywhere;">${escapeHtml(x.title)}<small style="display:block;color:var(--ink-soft);">${x.start?`Start ${fmtDMY(x.start)} → End ${fmtDMY(x.date)}`:fmtDMY(x.date)}</small><a href="${escapeHtml(gcalUrl(x.v))}" target="_blank" rel="noopener" style="display:inline-block;margin-top:4px;font-size:.75rem;font-weight:700;color:var(--ledger);">Google Calendar-এ যোগ করুন</a></span></label>`).join('')}</div>
+    <button class="btn" style="margin-top:12px;" onclick="calSyncAll(this)">সব Google Calendar-এ যোগ করুন</button>
+    <button class="btn secondary" style="margin-top:8px;" onclick="calDownload('${kind}')">📅 Add selected to calendar</button>`);
+}
+function gcalUrl(v){
+  const g=k=>((v.match(new RegExp(k+':(.*)'))||[])[1]||'').trim().replace(/\\([\\;,n])/g,(m,c)=>c==='n'?'\n':c);
+  const d=k=>(v.match(new RegExp(k+';VALUE=DATE:(\\d{8})'))||[])[1];
+  return 'https://calendar.google.com/calendar/render?action=TEMPLATE&text='+encodeURIComponent(g('SUMMARY'))+'&dates='+d('DTSTART')+'/'+d('DTEND')+'&details='+encodeURIComponent(g('DESCRIPTION'));
+}
+async function calSyncAll(btn){
+  let c={}; try{ c=JSON.parse(localStorage.getItem('gsync'))||{}; }catch(e){}
+  if(!c.url||!c.key){ toast('আগে BD Stock-এর সিঙ্ক সেটিংসে URL ও কী দিন'); return; }
+  const events=[...document.querySelectorAll('.cal-ck:checked')].map(x=>{
+    const v=_calPick[x.value].v, q=new URL(gcalUrl(v)).searchParams;
+    return {id:v.match(/UID:(.*)@mhs-tracker/)[1], date:q.get('dates').slice(0,8), title:q.get('text'), desc:q.get('details')};
+  });
+  if(!events.length){ toast('Select at least one reminder'); return; }
+  const label=btn.textContent; btn.disabled=true;
+  let added=0, updated=0;
+  try{
+    for(let i=0;i<events.length;i+=25){
+      btn.textContent='যোগ হচ্ছে… '+i+'/'+events.length;
+      const r=await (await fetch(c.url,{method:'POST',body:JSON.stringify({key:c.key,events:events.slice(i,i+25)})})).json();
+      if(r.error) throw new Error(r.error);
+      added+=r.added; updated+=r.updated;
+    }
+    closeSheet(); toast(added+'টি নতুন যোগ হয়েছে, '+updated+'টি আপডেট হয়েছে');
+  }catch(e){ toast('যোগ হয়নি: '+e.message); }
+  btn.disabled=false; btn.textContent=label;
 }
 function calDownload(kind){
   const picked=[...document.querySelectorAll('.cal-ck:checked')].map(c=>_calPick[c.value].v);
@@ -3814,6 +3841,7 @@ function openNotifPanel(){
   const list = DB.notifications;
   openSheet(`
     <h3>🔔 Notifications</h3>
+    <button class="btn secondary" onclick="exportCalendar('all')" style="margin:0 0 10px;">📅 ক্যালেন্ডারে যোগ করুন</button>
     ${list.length? `<div style="text-align:right;margin:-8px 0 8px;"><a href="#" id="clearNotifs" style="font-size:0.75rem;color:var(--rust);text-decoration:none;font-weight:600;">Clear all</a></div>`:''}
     <div class="card" style="padding:6px 14px;">
       ${list.length? list.map(n=>`
