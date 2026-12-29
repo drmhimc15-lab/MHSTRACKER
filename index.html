@@ -1087,7 +1087,7 @@ body{background:radial-gradient(120% 60% at 100% 0%,color-mix(in srgb,var(--ledg
 const DB_KEYS = ["accounts","transactions","budgets","ccEmis","ccRewards","recurring","settings","investments","categoryIcons"];
 const CATS = {
   income:["Salary","Consultation","Chamber","Business","Freelancing","Rental","Interest","Dividend","Investment Profit","Commission","Other Income"],
-  expense:["Rent","Electricity","Gas","Water","Internet","Mobile","Groceries","Household Items","Clothing","Food","Restaurant","Travel","Entertainment","Fitness","Education","Medicine","Doctor","Hospital","Tests","Insurance","Office","Staff Salary","Marketing","Software","Equipment","Transport","Inventory","Loan Payment","Bank Charges","Taxes","Investment","Other"]
+  expense:["Business","Rent","Electricity","Gas","Water","Internet","Mobile","Groceries","Household Items","Clothing","Food","Restaurant","Travel","Entertainment","Fitness","Education","Medicine","Doctor","Hospital","Tests","Insurance","Office","Staff Salary","Marketing","Software","Equipment","Transport","Inventory","Loan Payment","Bank Charges","Taxes","Investment","Other"]
 };
 const CAT_ICON = {
   Salary:"💼",Consultation:"🩺",Chamber:"🏥",Business:"🏢",Freelancing:"💻",Rental:"🏠",Interest:"📈",Dividend:"📈","Investment Profit":"📈",Commission:"🤝","Other Income":"➕",
@@ -1862,8 +1862,9 @@ function invHoldAccount(inv){
   return a || (inv && invCatAccount(inv.category)) || ensureInvestAccount();
 }
 function totalBalance(){ return DB.accounts.filter(inBal).reduce((s,a)=>s+accBal(a),0); }
-function monthIncome(m){ return monthTx(m).filter(t=>t.type==="income").reduce((s,t)=>s+Number(t.amount),0); }
-function monthExpense(m){ return monthTx(m).filter(t=>t.type==="expense").reduce((s,t)=>s+Number(t.amount),0); }
+function isBiz(t){ return t.category==="Business"; }
+function monthIncome(m){ return monthTx(m).filter(t=>t.type==="income" && !isBiz(t)).reduce((s,t)=>s+Number(t.amount),0); }
+function monthExpense(m){ return monthTx(m).filter(t=>t.type==="expense" && !isBiz(t)).reduce((s,t)=>s+Number(t.amount),0); }
 
 /* ===== Balance period filter: Day / Week / Month / Year / All / Interval / Choose date ===== */
 let balancePeriod = { mode:"month", date: todayStr(), start: todayStr(), end: todayStr(), anchor: todayStr() };
@@ -1929,12 +1930,12 @@ function periodTx(){
   if(p.mode==="interval") return all.filter(t=> t.date>=p.start && t.date<=p.end);
   return all.filter(t=>t.date.slice(0,7)===monthStr()); // default: month
 }
-function periodIncome(){ return periodTx().filter(t=>t.type==="income").reduce((s,t)=>s+Number(t.amount),0); }
-function periodExpense(){ return periodTx().filter(t=>t.type==="expense").reduce((s,t)=>s+Number(t.amount),0); }
+function periodIncome(){ return periodTx().filter(t=>t.type==="income" && !isBiz(t)).reduce((s,t)=>s+Number(t.amount),0); }
+function periodExpense(){ return periodTx().filter(t=>t.type==="expense" && !isBiz(t)).reduce((s,t)=>s+Number(t.amount),0); }
 function savingsRate(m){ const i=monthIncome(m); const e=monthExpense(m); return i>0? Math.max(-100,Math.round(((i-e)/i)*100)) : 0; }
 function expenseByCategory(m){
   const map={};
-  monthTx(m).filter(t=>t.type==="expense").forEach(t=>{ map[t.category]=(map[t.category]||0)+Number(t.amount); });
+  monthTx(m).filter(t=>t.type==="expense" && !isBiz(t)).forEach(t=>{ map[t.category]=(map[t.category]||0)+Number(t.amount); });
   return Object.entries(map).sort((a,b)=>b[1]-a[1]);
 }
 function last6MonthsData(){
@@ -1997,8 +1998,8 @@ function patientLine(rows){
 function ledgerHeaderStats(){
   const row = (title, r)=>{
     const rows = DB.transactions.filter(t=> notFuture(t) && t.date>=r.start && t.date<=r.end);
-    const inc = rows.filter(t=>t.type==='income').reduce((a,t)=>a+Number(t.amount),0);
-    const exp = rows.filter(t=>t.type==='expense').reduce((a,t)=>a+Number(t.amount),0);
+    const inc = rows.filter(t=>t.type==='income' && !isBiz(t)).reduce((a,t)=>a+Number(t.amount),0);
+    const exp = rows.filter(t=>t.type==='expense' && !isBiz(t)).reduce((a,t)=>a+Number(t.amount),0);
     const net = inc-exp, v = x=> hideBalance ? '••••' : fmt(x);
     const cell = (k,val)=>`<div style="flex:1;min-width:0;"><div style="font-size:.6rem;text-transform:uppercase;letter-spacing:.08em;opacity:.75;">${k}</div><div class="mono" style="font-size:.95rem;font-weight:700;margin-top:2px;white-space:nowrap;">${val}</div></div>`;
     return `<div style="margin-top:12px;"><div style="font-size:.68rem;text-transform:uppercase;letter-spacing:.12em;color:var(--gold-soft);margin-bottom:5px;">${title} · ${escapeHtml(r.label)}</div><div style="display:flex;gap:10px;">${cell('Income',v(inc))}${cell('Expense',v(exp))}${cell('Net',(net<0&&!hideBalance?'−':'')+v(Math.abs(net)))}</div>${patientLine(rows)}</div>`;
@@ -2844,8 +2845,8 @@ function summaryGroups(){
 function viewTransactionsSummary(){
   const r = summaryRange(summaryMode, summaryAnchor);
   const groups = summaryGroups();
-  const income = groups.filter(g=>g.type==="income").reduce((s,g)=>s+g.total,0);
-  const expense = groups.filter(g=>g.type==="expense").reduce((s,g)=>s+g.total,0);
+  const income = groups.filter(g=>g.type==="income" && g.category!=="Business").reduce((s,g)=>s+g.total,0);
+  const expense = groups.filter(g=>g.type==="expense" && g.category!=="Business").reduce((s,g)=>s+g.total,0);
   const trList = DB.transactions.filter(t=> notFuture(t) && t.type==="transfer" && t.date>=r.start && t.date<=r.end);
   const transferTotal = trList.reduce((s,t)=>s+Number(t.amount),0);
   return `
@@ -2949,7 +2950,7 @@ function lgCompact(n){
 function ledgerYearMonthly(y){
   const arr = Array.from({length:12}, ()=>({i:0,e:0}));
   DB.transactions.forEach(t=>{
-    if(!notFuture(t) || !t.date || (t.type!=='income' && t.type!=='expense') || Number(t.date.slice(0,4))!==y) return;
+    if(!notFuture(t) || !t.date || (t.type!=='income' && t.type!=='expense') || isBiz(t) || Number(t.date.slice(0,4))!==y) return;
     const m = Number(t.date.slice(5,7))-1; if(m<0 || m>11) return;
     if(t.type==='income') arr[m].i += Number(t.amount)||0; else arr[m].e += Number(t.amount)||0;
   });
@@ -2975,7 +2976,7 @@ function ledgerCalendarHtml(){
   const byDay = {};
   let mi=0, me=0;
   DB.transactions.forEach(t=>{
-    if(!notFuture(t) || !t.date || t.date.slice(0,7)!==month || (t.type!=='income' && t.type!=='expense')) return;
+    if(!notFuture(t) || !t.date || t.date.slice(0,7)!==month || (t.type!=='income' && t.type!=='expense') || isBiz(t)) return;
     const o = byDay[t.date] || (byDay[t.date] = {i:0,e:0}), v = Number(t.amount)||0;
     if(t.type==='income'){ o.i += v; mi += v; } else { o.e += v; me += v; }
   });
@@ -3043,8 +3044,8 @@ function viewTransactions(){
   // calendar, otherwise today (or the latest day that has entries).
   const kpiDate = daySelected || anchorDate || todayKey;
   const kpiList = (groups[kpiDate] || []).filter(t=>!t.hidden);
-  const inc=kpiList.filter(t=>t.type==='income').reduce((s,t)=>s+Number(t.amount),0);
-  const exp=kpiList.filter(t=>t.type==='expense').reduce((s,t)=>s+Number(t.amount),0);
+  const inc=kpiList.filter(t=>t.type==='income' && !isBiz(t)).reduce((s,t)=>s+Number(t.amount),0);
+  const exp=kpiList.filter(t=>t.type==='expense' && !isBiz(t)).reduce((s,t)=>s+Number(t.amount),0);
   const kpiLabel = kpiDate===todayKey ? 'Today' : fmtDateShort(kpiDate);
   const hiddenCount = dates.length - visibleDates.length;
   return `
@@ -3068,7 +3069,7 @@ function viewTransactions(){
     </div>
     ${patientLine(kpiList)}
     ${visibleDates.length ? visibleDates.map((date,idx)=>{
-      const dayTotal=groups[date].filter(t=>!t.hidden&&t.type==='income').reduce((s,t)=>s+Number(t.amount),0)-groups[date].filter(t=>!t.hidden&&t.type==='expense').reduce((s,t)=>s+Number(t.amount),0);
+      const dayTotal=groups[date].filter(t=>!t.hidden&&t.type==='income'&&!isBiz(t)).reduce((s,t)=>s+Number(t.amount),0)-groups[date].filter(t=>!t.hidden&&t.type==='expense'&&!isBiz(t)).reduce((s,t)=>s+Number(t.amount),0);
       const open = (date in ledgerDatePanelOpen) ? ledgerDatePanelOpen[date] : (ledgerDatePanelOpen[date]=idx===0);
       return `<button class="ledger-day" data-ledgerdatepanel="${date}">
         <span class="ld-left"><span class="chev">${open?'▾':'▸'}</span>${fmtDateShort(date)} <span class="ld-count">${new Date(date+'T00:00:00').toLocaleDateString('en-US',{weekday:'short'})}</span> <span class="ld-count">(${groups[date].length})</span>${(()=>{ const pd=patientStats(groups[date].filter(t=>!t.hidden)); return pd.total ? ` <span class="ld-count" style="text-transform:none;letter-spacing:0;">👥 ${pd.total} <small>(N ${pd.n} · O ${pd.o})</small></span>` : ''; })()}</span>
@@ -7814,7 +7815,8 @@ function trLabel(t){
 }
 function periodCategoryBreakdown(){
   const income = {}, expense = {}, transfer = {};
-  periodTx().forEach(t=>{
+  periodTx().filter(t=>!isBiz(t)).forEach(t=>{
+    if(isBiz(t)) return;
     if(t.type==="income") income[t.category] = (income[t.category]||0) + Number(t.amount);
     else if(t.type==="expense") expense[t.category] = (expense[t.category]||0) + Number(t.amount);
     else if(t.type==="transfer"){ const k=trLabel(t); transfer[k] = (transfer[k]||0) + Number(t.amount); }
