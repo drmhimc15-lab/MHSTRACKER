@@ -1,7 +1,7 @@
 /* MHS Tracker service worker: shows notifications (required on Android) and checks reminders in the background when Chrome allows it. */
 /* ---- Offline support ----
    Bump CACHE_VERSION whenever you upload a new MHS-Tracker.html, so phones drop the old copy. */
-const CACHE_VERSION = 'mhs-v10';
+const CACHE_VERSION = 'mhs-v11';
 const CDN_HOSTS = ['cdnjs.cloudflare.com'];   // SheetJS (Excel import) and pdf.js (Exam App PDF upload) are kept too, so they also work offline after one online use
 const PRECACHE = ['./', 'manifest.webmanifest', 'icon-192-2.png'];
 
@@ -21,20 +21,13 @@ async function store(req, res) {
   if (res && (res.ok || res.type === 'opaque')) { try { await (await caches.open(CACHE_VERSION)).put(req, res.clone()); } catch (_) {} }
   return res;
 }
-// Page: use the network when it answers quickly (so updates arrive), otherwise the saved copy at once
-async function pageFirst(req) {
-  const cached = () => caches.match(req, { ignoreSearch: true }).then(r => r || caches.match('./', { ignoreSearch: true }));
-  try {
-    const res = await Promise.race([
-      fetch(req).then(r => store(req, r)),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('slow')), 4000))
-    ]);
-    return res;
-  } catch (_) {
-    const c = await cached();
-    if (c) return c;
-    return fetch(req);   // nothing saved yet: let the browser show its normal error
-  }
+// Page: open the saved copy at once; fetch the new one in the background for the next launch
+async function pageFirst(e) {
+  const req = e.request;
+  const net = fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }).then(r => r.redirected ? r : store(req, r));
+  e.waitUntil(net.catch(() => null));
+  const c = await caches.match(req, { ignoreSearch: true }) || await caches.match('./', { ignoreSearch: true });
+  return c || net;
 }
 // Everything else: saved copy first, refreshed quietly in the background
 async function cacheFirst(req) {
@@ -48,7 +41,7 @@ self.addEventListener('fetch', e => {
   const url = new URL(req.url);
   if (url.origin === location.origin) {
     if (url.pathname.endsWith('/sw.js')) return;
-    e.respondWith(req.mode === 'navigate' ? pageFirst(req) : cacheFirst(req));
+    e.respondWith(req.mode === 'navigate' ? pageFirst(e) : cacheFirst(req));
   } else if (CDN_HOSTS.includes(url.hostname)) {
     e.respondWith(cacheFirst(req));
   }
