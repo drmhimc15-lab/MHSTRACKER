@@ -7453,20 +7453,45 @@ function moreGroups(){
 }
 function viewMore(){
   const hid=DB.settings.moreHidden||[];
-  return `<div style="display:flex;justify-content:flex-end;margin:0 0 8px;"><button class="btn secondary" style="margin:0;width:auto;padding:8px 14px;" onclick="openMoreReorderSheet()">⇅ Rearrange folders</button></div>`
+  return `<div style="display:flex;justify-content:flex-end;margin:0 0 8px;"><button class="btn secondary" style="margin:0;width:auto;padding:8px 14px;" onclick="openMoreReorderSheet()">⇅ Rearrange / sub folders</button></div>`
     + (window.mhsDisplayHtml?mhsDisplayHtml():'')
-    + moreGroups().filter(g=>!hid.includes(g.key)).map(g=>g.els.map(e=>e.outerHTML).join('')).join('');
+    + moreTreeHtml(moreGroups().filter(g=>!hid.includes(g.key)));
+}
+// Sub folders (one level): DB.settings.moreParent = { childKey: parentKey }
+const moreSubOpen=new Set();
+function moreTreeHtml(list){
+  const par=DB.settings.moreParent||{}, keys=new Set(list.map(g=>g.key));
+  const isSub=g=>keys.has(par[g.key]) && !par[par[g.key]];
+  const own=g=>g.els.map(e=>e.outerHTML).join('');
+  return list.filter(g=>!isSub(g)).map(g=>{
+    const kids=list.filter(k=>isSub(k)&&par[k.key]===g.key);
+    if(!kids.length) return own(g);
+    const on=moreSubOpen.has(g.key);
+    return own(g)+`<button type="button" data-sub="${escapeHtml(g.key)}" aria-expanded="${on}" onclick="moreSubToggle(this.dataset.sub)" style="display:block;margin:0 0 10px 18px;padding:7px 14px;border-radius:12px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font:inherit;font-size:.8rem;">${on?'▾':'▸'} 📁 ${kids.length} sub folder${kids.length>1?'s':''} in ${escapeHtml(g.label)}</button>`
+      +(on?`<div style="margin-left:18px;padding-left:10px;border-left:3px solid var(--ledger);">${kids.map(own).join('')}</div>`:'');
+  }).join('');
+}
+function moreParentSelect(key){
+  const par=DB.settings.moreParent||{}, all=moreGroups();
+  if(all.some(g=>par[g.key]===key)) return '<div class="home-small">Has sub folders</div>';
+  return `<select aria-label="Inside folder" data-child="${escapeHtml(key)}" onchange="moreSetParent(this.dataset.child,this.value)" style="display:block;width:100%;margin-top:4px;padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font:inherit;font-size:.78rem;"><option value="">Inside: none (main list)</option>${all.filter(g=>g.key!==key&&!par[g.key]).map(g=>`<option value="${escapeHtml(g.key)}" ${par[key]===g.key?'selected':''}>Inside: ${escapeHtml(g.label)}</option>`).join('')}</select>`;
+}
+function moreSubToggle(k){ if(!moreSubOpen.delete(k)) moreSubOpen.add(k); render(); }
+function moreSetParent(child,parent){
+  const par=Object.assign({},DB.settings.moreParent);
+  if(parent){ par[child]=parent; moreSubOpen.add(parent); } else delete par[child];
+  DB.settings.moreParent=par; persist(); render(); openMoreReorderSheet();
 }
 function openMoreReorderSheet(){
   const hid=DB.settings.moreHidden||[];
   openSheet(`<h3>Customise More folders</h3>
-    <div class="home-small" style="margin-bottom:12px;">Tap 👁 to show or hide a folder. Drag ≡ to move it.</div>
+    <div class="home-small" style="margin-bottom:12px;">Tap 👁 to show or hide a folder. Drag ≡ to move it. Use “Inside” to make it a sub folder of another one.</div>
     <div id="moreRo" style="max-height:56vh;overflow:auto;">${moreGroups().map(g=>{ const off=hid.includes(g.key); return `<div data-k="${escapeHtml(g.key)}" class="${off?'off':''}" style="display:flex;align-items:center;gap:12px;padding:8px 14px;margin-bottom:8px;background:var(--surface);border:1px solid var(--line);border-radius:14px;user-select:none;-webkit-user-select:none;">
       <button data-eye aria-label="Show or hide" style="background:none;border:none;font-size:1.2rem;padding:4px;">${off?'🚫':'👁'}</button>
-      <b style="flex:1;min-width:0;overflow-wrap:anywhere;${off?'opacity:.5;text-decoration:line-through;':''}">${escapeHtml(g.label)}</b>
+      <div style="flex:1;min-width:0;overflow-wrap:anywhere;"><b style="${off?'opacity:.5;text-decoration:line-through;':''}">${escapeHtml(g.label)}</b>${moreParentSelect(g.key)}</div>
       <span data-grip style="touch-action:none;cursor:grab;padding:8px 10px;font-size:1.4rem;color:var(--ledger);">≡</span></div>`; }).join('')}</div>
     <button class="btn" style="margin-top:8px;" onclick="closeSheet()">Done</button>
-    <button class="btn secondary" style="margin-top:8px;" onclick="DB.settings.moreOrder=[];DB.settings.moreHidden=[];persist();closeSheet();render();">Reset to default</button>`);
+    <button class="btn secondary" style="margin-top:8px;" onclick="DB.settings.moreOrder=[];DB.settings.moreHidden=[];DB.settings.moreParent={};persist();closeSheet();render();">Reset to default</button>`);
   const box=document.getElementById('moreRo');
   const save=()=>{
     DB.settings.moreOrder=[...box.children].map(r=>r.dataset.k);
@@ -7491,6 +7516,88 @@ function openMoreReorderSheet(){
     window.addEventListener('pointermove',move); window.addEventListener('pointerup',end); window.addEventListener('pointercancel',end);
   });
 }
+/* ===== 365-day savings plan: tick any number 1–365 and save that many taka ===== */
+function s365Done(){ return (DB.settings.save365||[]); }
+function s365Summary(){
+  const d=s365Done(), sum=d.reduce((s,n)=>s+n,0), m=v=>'৳'+v.toLocaleString('en-US');
+  return `<div style="display:flex;justify-content:space-between;gap:8px;"><span>Saved<br><b class="mono" style="font-size:1.25rem;">${m(sum)}</b></span><span style="text-align:right;">Left<br><b class="mono" style="font-size:1.25rem;">${m(66795-sum)}</b></span></div>
+    <progress max="66795" value="${sum}" style="width:100%;height:10px;margin-top:8px;"></progress>
+    <div class="home-small">${d.length} of 365 numbers done · Target ৳66,795</div>`;
+}
+function s365Html(){
+  const done=new Set(s365Done());
+  let g=''; for(let n=1;n<=365;n++){ const on=done.has(n); g+=`<button type="button" aria-pressed="${on}" class="s365n${on?' on':''}" onclick="s365Tap(${n},this)">${n}</button>`; }
+  return `<div class="card"><style>.s365g{display:grid;grid-template-columns:repeat(auto-fill,minmax(44px,1fr));gap:6px;margin-top:12px}.s365n{min-height:40px;padding:0;border-radius:10px;border:1px solid var(--ledger);background:transparent;color:inherit;font:inherit;font-weight:600}.s365n.on{background:var(--ledger);color:#fff;text-decoration:line-through}</style>
+    <div id="s365sum">${s365Summary()}</div><div class="home-small" style="margin-top:8px;">Tap the amount you saved today.</div><div class="s365g">${g}</div></div>`;
+}
+window.s365Fold=()=>{ settingsOpen.save365=!settingsOpen.save365; render(); };
+window.s365Tap=(n,b)=>{
+  const before=s365Done(), on=before.includes(n);
+  if(on && !confirm('Remove ৳'+n+' from your savings?')) return;
+  DB.settings.save365 = on ? before.filter(x=>x!==n) : before.concat(n);
+  if(persist()===false){ DB.settings.save365=before; return; }
+  b.classList.toggle('on',!on); b.setAttribute('aria-pressed',String(!on));
+  document.getElementById('s365sum').innerHTML=s365Summary();
+};
+/* ===== Cash calculator: count notes and coins by denomination ===== */
+const CASH_NOTES=[1000,500,200,100,50,20,10,5,2,1];
+const cashTk=v=>'৳'+v.toLocaleString('en-US');
+function cashTotal(){ const c=DB.settings.cashCount||{}; return CASH_NOTES.reduce((s,n)=>s+n*(c[n]||0),0); }
+function cashHtml(){
+  const c=DB.settings.cashCount||{};
+  return `<div class="card">${CASH_NOTES.map(n=>`<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+      <label for="cash${n}" style="width:58px;font-weight:700;">${n} ×</label>
+      <input id="cash${n}" type="number" inputmode="numeric" min="0" step="1" placeholder="0" value="${c[n]||''}" oninput="cashSet(${n},this.value)" style="flex:1;min-width:0;width:80px;margin:0;height:42px;padding:0 12px;font-size:1rem;border:1px solid var(--ledger);border-radius:10px;background:transparent;color:inherit;">
+      <b class="mono" id="cashAmt${n}" style="width:96px;text-align:right;">${cashTk(n*(c[n]||0))}</b></div>`).join('')}
+    <div style="display:flex;justify-content:space-between;border-top:2px solid var(--ledger);padding-top:10px;margin-top:4px;font-size:1.15rem;"><b>Total cash</b><b class="mono" id="cashSum">${cashTk(cashTotal())}</b></div>
+    <label for="cashTo" class="home-small" style="display:block;margin-top:12px;">Move total to My Accounts</label>
+    <select id="cashTo" style="width:100%;height:42px;margin:6px 0 0;padding:0 10px;border:1px solid var(--ledger);border-radius:10px;background:var(--surface);color:var(--ink);font:inherit;">${DB.wallets.map(a=>`<option value="${a.id}">${escapeHtml((a.icon||'💰')+' '+(a.name||'Untitled'))} (${maMoney(a.amount)})</option>`).join('')}<option value="">+ New account: Cash</option></select>
+    <button class="btn" style="margin-top:10px;" onclick="cashMove()">Add to this account</button>
+    <button class="btn secondary" style="margin-top:8px;" onclick="cashClear()">Clear</button></div>`;
+}
+window.cashFold=()=>{ settingsOpen.cashCalc=!settingsOpen.cashCalc; render(); };
+window.cashSet=(n,v)=>{
+  const q=Math.max(0,Math.floor(Number(v)||0));
+  DB.settings.cashCount=Object.assign({},DB.settings.cashCount,{[n]:q});
+  persist();
+  document.getElementById('cashAmt'+n).textContent=cashTk(n*q);
+  document.getElementById('cashSum').textContent=cashTk(cashTotal());
+};
+window.cashClear=()=>{ if(!confirm('Clear all cash counts?')) return; DB.settings.cashCount={}; persist(); render(); };
+window.cashMove=()=>{
+  const total=cashTotal(); if(!total){ toast('Enter your notes first'); return; }
+  const id=document.getElementById('cashTo').value, found=DB.wallets.find(a=>a.id===id);
+  const name=found?(found.name||'Untitled'):'Cash';
+  if(!confirm('Add '+cashTk(total)+' to '+name+'? The calculator will be cleared.')) return;
+  const before=DB.wallets.map(a=>Object.assign({},a)), counts=DB.settings.cashCount;
+  if(found) found.amount=Math.round(((Number(found.amount)||0)+total)*100)/100;
+  else DB.wallets.push({id:uid(),icon:'💵',name:'Cash',amount:total});
+  DB.settings.cashCount={};
+  if(persist()===false){ DB.wallets=before; DB.settings.cashCount=counts; return; }
+  render(); toast(cashTk(total)+' added to '+name);
+};
+function maTransfer(){
+  const opts=DB.wallets.map(a=>`<option value="${a.id}">${escapeHtml((a.icon||'💰')+' '+(a.name||'Untitled'))} (${maMoney(a.amount)})</option>`).join('');
+  const st="width:100%;height:42px;margin:6px 0 0;padding:0 10px;border:1px solid var(--ledger);border-radius:10px;background:var(--surface);color:var(--ink);font:inherit;margin-bottom:12px;";
+  openSheet(`<h3>Transfer money</h3>
+    <label for="maFrom">From</label><select id="maFrom" style="${st}">${opts}</select>
+    <label for="maTo">To</label><select id="maTo" style="${st}">${opts}</select>
+    <label for="maAmt">Amount</label><input id="maAmt" type="number" inputmode="decimal" min="0" step="any" style="${st}">
+    <button class="btn" onclick="maTransferDo()">Transfer</button>`);
+  document.getElementById('maTo').selectedIndex=1;
+}
+function maTransferDo(){
+  const g=i=>document.getElementById(i).value;
+  const from=DB.wallets.find(a=>a.id===g('maFrom')), to=DB.wallets.find(a=>a.id===g('maTo'));
+  const v=Math.round((Number(g('maAmt'))||0)*100)/100;
+  if(!from||!to||from===to){ toast('Choose two different accounts'); return; }
+  if(v<=0){ toast('Enter an amount'); return; }
+  if(v>(Number(from.amount)||0)){ toast('Not enough money in '+(from.name||'that account')); return; }
+  const a=from.amount, b=to.amount;
+  from.amount=Math.round((Number(a)-v)*100)/100; to.amount=Math.round(((Number(b)||0)+v)*100)/100;
+  if(persist()===false){ from.amount=a; to.amount=b; return; }
+  closeSheet(); render(); toast(maMoney(v)+' transferred');
+}
 function viewMoreBase(){
   return `
     <button class="sec-acc-hd" onclick="currentView='accounts';render();"><span>Accounts</span><span class="chev">›</span></button>
@@ -7505,6 +7612,10 @@ function viewMoreBase(){
     <button class="sec-acc-hd" onclick="openVaultSheet()"><span>🔐 My Vault</span><span class="chev">›</span></button>
     <button class="sec-acc-hd" onclick="openLpgSheet()"><span>🔥 LPG Price</span><span class="chev">›</span></button>
     <button class="sec-acc-hd" data-opencrypto="1"><span>📈 Crypto Signal Toolkit</span><span class="chev">›</span></button>
+    <button class="sec-acc-hd" onclick="s365Fold()"><span>💰 365-Day Savings</span><span class="chev">${settingsOpen.save365?'▾':'▸'}</span></button>
+    ${settingsOpen.save365 ? s365Html() : ''}
+    <button class="sec-acc-hd" onclick="cashFold()"><span>💵 Cash Calculator</span><span class="chev">${settingsOpen.cashCalc?'▾':'▸'}</span></button>
+    ${settingsOpen.cashCalc ? cashHtml() : ''}
     <button class="sec-acc-hd" data-secpanel="budget"><span>🎯 Budget</span><span class="chev">${settingsOpen.budget?'▾':'▸'}</span></button>
     ${settingsOpen.budget ? viewBudget() : ''}
 
@@ -10377,6 +10488,7 @@ function viewMyAcc(){
   </button><button type="button" class="ma-edit" onclick="maEdit('${a.id}')" aria-label="Edit account">✎</button></div>`).join('')}
   <div id="maSelBox" class="ma-sel" aria-live="polite" ${maSelIds().length?'':'hidden'}>${maSelHtml()}</div>
   ${w.length?'':'<div class="empty"><div class="big">👛</div>No accounts yet. Add your first one.</div>'}
+  ${w.length>1?'<button class="btn" style="margin-top:16px;border-radius:16px;padding:14px;" onclick="maTransfer()">⇄ Transfer money</button>':''}
   <button class="btn" style="margin-top:16px;border-radius:16px;padding:14px;" onclick="maEdit()">+ Add account</button>
   ${w.length>1?'<button class="btn secondary" style="margin-top:10px;border-radius:16px;" onclick="maReorder()">≡ Reorder accounts</button>':''}`;
 }
